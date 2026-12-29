@@ -1086,6 +1086,8 @@
       this.animTime = 0;
       this.stepAccum = 0;
       this.polishAnim = 0;
+      this.scaleX = 1;
+      this.scaleY = 1;
       this.scarf = [];
       for (let i = 0; i < 6; i++) {
         this.scarf.push({ x: x - i * 4, y: y + 10 });
@@ -1197,6 +1199,8 @@
           this.grounded = false;
           this.coyote = 0;
           this.jumpBuffer = 0;
+          this.scaleX = 0.84;
+          this.scaleY = 1.18;
           audio.playJump();
           particles.emit(this.centerX, this.y + this.h, 6, {
             color: '#e8d4b0',
@@ -1235,6 +1239,8 @@
             if (overlapX && prevBottom <= p.y + 8 && this.y + this.h >= p.y) {
               this.y = p.y - this.h;
               if (!prevGrounded && this.vy > 180) {
+                this.scaleX = 1.18;
+                this.scaleY = 0.82;
                 audio.playStep();
                 particles.emit(this.centerX, p.y, 5, {
                   color: '#dfc79e',
@@ -1257,7 +1263,24 @@
         }
       }
 
-      // Clamp horizontally between dome pillars
+      // Solid horizontal collision with closed/partially-closed wooden shutters
+      for (let i = 0; i < level.shutters.length; i++) {
+        const sh = level.shutters[i];
+        const shY = sh.y - sh.openAmount * sh.openOffset;
+        const overlapY = this.y + this.h > shY + 4 && this.y < shY + sh.h - 4;
+        if (overlapY && this.x + this.w > sh.x && this.x < sh.x + sh.w) {
+          const playerMid = this.x + this.w * 0.5;
+          const shutterMid = sh.x + sh.w * 0.5;
+          if (playerMid < shutterMid) {
+            this.x = sh.x - this.w;
+          } else {
+            this.x = sh.x + sh.w;
+          }
+          this.vx = 0;
+        }
+      }
+
+      // Clamp horizontally between dome pillars and vertically inside viewport
       const minX = 78;
       const maxX = 822 - this.w;
       this.x = MathUtils.clamp(this.x, minX, maxX);
@@ -1265,6 +1288,15 @@
         this.y = CONFIG.HUD_HEIGHT + 4;
         this.vy = Math.max(0, this.vy);
       }
+      if (this.y + this.h > 448) {
+        this.y = 448 - this.h;
+        this.vy = 0;
+        this.grounded = true;
+      }
+
+      // Smoothly recover squash & stretch back to (1, 1)
+      this.scaleX = MathUtils.lerp(this.scaleX, 1, Math.min(1, dt * 14));
+      this.scaleY = MathUtils.lerp(this.scaleY, 1, Math.min(1, dt * 14));
 
       // Walk cadence
       if (this.grounded && Math.abs(this.vx) > 25) {
@@ -1352,7 +1384,9 @@
         }
         this.game.audio.unlock();
         if (!this.keys.has(e.code)) {
-          if (e.code === 'Space') this.jumpQueued = true;
+          if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+            this.jumpQueued = true;
+          }
           this.game.onKeyPress(e.code);
         }
         this.keys.add(e.code);
@@ -2588,8 +2622,13 @@
         ctx.fill();
       }
 
-      ctx.translate(cx, p.y);
-      ctx.scale(p.facing, 1);
+      const lean = this.onLadder ? 0 : MathUtils.clamp(p.vx / CONFIG.MOVE_SPEED, -1, 1) * 0.08 * p.facing;
+      const breathe = p.grounded && Math.abs(p.vx) < 10 ? Math.sin(time * 3) * 0.9 : 0;
+
+      ctx.translate(cx, feetY);
+      ctx.scale(p.facing * p.scaleX, p.scaleY);
+      ctx.rotate(lean);
+      ctx.translate(0, -p.h + breathe);
 
       // Boots / legs
       ctx.strokeStyle = '#2d1c10';
