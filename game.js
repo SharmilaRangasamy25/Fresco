@@ -2570,13 +2570,27 @@
         ctx.roundRect(-m.halfLen - 3, -6, m.halfLen * 2 + 6, 12, 4);
         ctx.fill();
 
-        // Reflective silvered surface (or aqua crystal for splitter)
+        // Reflective silvered surface with Venetian mosaic tile facets
         ctx.fillStyle = m.veiled
           ? '#a69882'
           : isSplitter
             ? 'rgba(202, 248, 255, 0.88)'
             : '#f0f7fa';
         ctx.fillRect(-m.halfLen + 1, -2.5, m.halfLen * 2 - 2, 5);
+
+        // Mosaic tesserae seam lines along the mirror face
+        if (!m.veiled) {
+          ctx.strokeStyle = isSplitter
+            ? 'rgba(72, 162, 180, 0.45)'
+            : 'rgba(130, 152, 168, 0.42)';
+          ctx.lineWidth = 0.8;
+          for (let tx = -m.halfLen + 8; tx < m.halfLen - 4; tx += 8) {
+            ctx.beginPath();
+            ctx.moveTo(tx, -2.5);
+            ctx.lineTo(tx, 2.5);
+            ctx.stroke();
+          }
+        }
 
         // Veiled chalk dust cloth overlay
         if (m.veiled) {
@@ -2632,12 +2646,28 @@
           ctx.fillText(label, 0, -25 + bounce);
         }
 
+        // Always-visible live reflection angle badge on unveiled mirrors
+        if (!m.veiled && !isHovered) {
+          const degVal = Math.round(((m.angle * 180) / Math.PI + 360) % 180);
+          ctx.font = '600 9px Cinzel, Georgia, serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = 'rgba(20, 12, 7, 0.78)';
+          ctx.beginPath();
+          ctx.roundRect(-18, m.halfLen + 3, 36, 13, 3);
+          ctx.fill();
+          ctx.strokeStyle = isSplitter ? 'rgba(130, 238, 255, 0.55)' : 'rgba(236, 208, 132, 0.45)';
+          ctx.lineWidth = 0.8;
+          ctx.stroke();
+          ctx.fillStyle = isSplitter ? '#c6f6ff' : PALETTE.brassGleam;
+          ctx.fillText(`${degVal}°`, 0, m.halfLen + 12.5);
+        }
+
         // Splitter tiny legend tag
         if (isSplitter && !m.veiled && !isHovered) {
           ctx.font = '600 8px Cinzel, Georgia, serif';
           ctx.textAlign = 'center';
           ctx.fillStyle = 'rgba(180, 245, 255, 0.72)';
-          ctx.fillText('SPLIT', 0, m.halfLen - 2);
+          ctx.fillText('SPLIT', 0, -m.halfLen - 2);
         }
 
         ctx.restore();
