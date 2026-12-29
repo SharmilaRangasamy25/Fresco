@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Fresco Catropic</title>
+  <meta name="description" content="A Renaissance dome scaffold light-reflection puzzle platformer. Aim brass catoptric mirrors, tint sunbeams through pigment glass, and illuminate vaulted fresco medallions before twilight." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;700;900&family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="atelier-shell" aria-label="Fresco Catropic Game">
+    <header class="atelier-header">
+      <div class="title-ornament" aria-hidden="true"></div>
+      <div class="title-block">
+        <h1 class="game-title">Fresco Catropic</h1>
+        <p class="game-subtitle">Mirrors of the Cupola</p>
+      </div>
+      <div class="title-ornament title-ornament--right" aria-hidden="true"></div>
+    </header>
+
+    <section class="canvas-stage" aria-label="Game Viewport">
+      <div class="brass-frame">
+        <span class="rivet rivet--tl" aria-hidden="true"></span>
+        <span class="rivet rivet--tr" aria-hidden="true"></span>
+        <span class="rivet rivet--bl" aria-hidden="true"></span>
+        <span class="rivet rivet--br" aria-hidden="true"></span>
+
+        <canvas
+          id="gameCanvas"
+          width="900"
+          height="500"
+          tabindex="0"
+          aria-label="Fresco Catropic 2D canvas game"
+        >
+          Your browser does not support HTML5 Canvas. Please open this page in a modern browser to play Fresco Catropic.
+        </canvas>
+      </div>
+    </section>
+
+    <footer class="controls-bar" aria-label="Game Controls">
+      <div class="control-group">
+        <kbd>Drag</kbd> / <kbd>Scroll</kbd>
+        <span>Aim Brass Mirrors</span>
+      </div>
+      <span class="control-sep" aria-hidden="true">✦</span>
+      <div class="control-group">
+        <kbd>A</kbd><kbd>D</kbd> / <kbd>←</kbd><kbd>→</kbd>
+        <span>Scaffold</span>
+      </div>
+      <span class="control-sep" aria-hidden="true">✦</span>
+      <div class="control-group">
+        <kbd>W</kbd><kbd>S</kbd> / <kbd>Space</kbd>
+        <span>Climb &amp; Jump</span>
+      </div>
+      <span class="control-sep" aria-hidden="true">✦</span>
+      <div class="control-group">
+        <kbd>Q</kbd><kbd>E</kbd>
+        <span>Turn / Polish</span>
+      </div>
+      <span class="control-sep" aria-hidden="true">✦</span>
+      <div class="control-group">
+        <kbd>R</kbd>
+        <span>Reset</span>
+      </div>
+    </footer>
+  </main>
+
+  <script src="game.js"></script>
+</body>
+</html>
