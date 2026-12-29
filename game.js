@@ -1759,6 +1759,9 @@
       // 19b. Movable tilting balance beam supporting fragile crystal payload
       if (state === 'playing') {
         this.drawBalanceBeam(ctx, game.balanceBeam, time);
+        if (levelState.id === 1) {
+          this.drawBeginnerGuides(ctx, levelState, time);
+        }
       }
 
       // 20. Active burst particles
@@ -2771,6 +2774,39 @@
       );
 
       ctx.restore();
+    }
+
+    drawBeginnerGuides(ctx, level, time) {
+      const m0 = level.mirrors[0];
+      const m1 = level.mirrors[1];
+      const f0 = level.frescoes[0];
+      if (!m0 || !m1 || !f0) return;
+
+      const bob = Math.sin(time * 3.6) * 3;
+      const drawTag = (x, y, text) => {
+        ctx.save();
+        ctx.font = '700 9.5px Cinzel, Georgia, serif';
+        const w = ctx.measureText(text).width + 16;
+        ctx.fillStyle = 'rgba(22, 14, 8, 0.86)';
+        ctx.strokeStyle = 'rgba(236, 208, 132, 0.72)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(x - w * 0.5, y - 10 + bob, w, 18, 4);
+        ctx.fill();
+        ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = PALETTE.brassGleam;
+        ctx.fillText(text, x, y - 0.5 + bob);
+        ctx.restore();
+      };
+
+      if (m1.veiled) {
+        drawTag(m0.x + 56, m0.y - 34, '1. DRAG MIRROR');
+        drawTag(m1.x - 42, m1.y - 52, '2. CLIMB & POLISH [E]');
+      } else if (!f0.sealed) {
+        drawTag(m1.x - 10, m1.y - 46, '3. AIM DOWN AT FRESCO');
+      }
     }
 
     drawGoldLeaves(ctx, leaves, time) {
