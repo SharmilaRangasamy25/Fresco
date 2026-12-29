@@ -1517,6 +1517,28 @@
         ctx.stroke();
       }
 
+      // Subtle painted lapis-and-gold celestial fresco band near upper cupola
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 430, 488, 0, Math.PI * 1.18, Math.PI * 1.82);
+      ctx.strokeStyle = 'rgba(34, 72, 132, 0.24)';
+      ctx.lineWidth = 34;
+      ctx.stroke();
+
+      // Delicate gold stars nestled along the lapis fresco band
+      for (let i = 0; i < 15; i++) {
+        const a = Math.PI * (1.2 + (i / 14) * 0.6);
+        const sx = cx + Math.cos(a) * 430;
+        const sy = cy + Math.sin(a) * 488;
+        if (sy > 52 && sy < 195) {
+          ctx.fillStyle = 'rgba(248, 224, 152, 0.32)';
+          ctx.beginPath();
+          ctx.arc(sx, sy, 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+
       // Vaulted coffered dome ribs converging toward the high oculus
       const ribCount = 12;
       for (let i = 0; i <= ribCount; i++) {
@@ -1541,19 +1563,76 @@
         ctx.strokeStyle = 'rgba(218, 174, 114, 0.14)';
         ctx.lineWidth = 2.5;
         ctx.stroke();
+
+        // Recessed gilded coffer rosettes between ribs
+        if (i < ribCount && i % 2 === 0) {
+          const midT = (i + 0.5) / ribCount;
+          const mBotX = 36 + midT * (W - 72);
+          const mTopX = W * 0.5 + (midT - 0.5) * 145;
+          const rx = (mBotX + mTopX) * 0.5;
+          for (const ry of [140, 215, 290]) {
+            ctx.fillStyle = 'rgba(24, 13, 7, 0.22)';
+            ctx.beginPath();
+            ctx.arc(rx, ry, 8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = 'rgba(228, 188, 116, 0.16)';
+            ctx.beginPath();
+            ctx.arc(rx, ry, 3, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
       }
 
-      // Delicate inlaid Renaissance fresco border arches along drum wall
-      ctx.strokeStyle = 'rgba(232, 194, 124, 0.12)';
+      // Delicate inlaid Renaissance fresco border arches & fluted pilasters along drum wall
+      ctx.strokeStyle = 'rgba(232, 194, 124, 0.14)';
       ctx.lineWidth = 1.5;
       for (let i = 0; i < 6; i++) {
         const ax = 128 + i * 128;
+        // Outer & inner painted niche arch
         ctx.beginPath();
         ctx.arc(ax, 412, 46, Math.PI, 0);
         ctx.stroke();
         ctx.beginPath();
         ctx.arc(ax, 412, 38, Math.PI, 0);
         ctx.stroke();
+        // Soft painted terracotta fresco wash inside niche
+        ctx.fillStyle = 'rgba(138, 62, 42, 0.08)';
+        ctx.beginPath();
+        ctx.arc(ax, 412, 36, Math.PI, 0);
+        ctx.lineTo(ax + 36, 448);
+        ctx.lineTo(ax - 36, 448);
+        ctx.closePath();
+        ctx.fill();
+        // Side fluted pilaster lines
+        ctx.fillStyle = 'rgba(232, 194, 124, 0.08)';
+        ctx.fillRect(ax - 52, 376, 8, 72);
+        ctx.fillRect(ax + 44, 376, 8, 72);
+        // Subtle laurel garland curve below arch
+        ctx.beginPath();
+        ctx.arc(ax, 364, 20, Math.PI * 0.2, Math.PI * 0.8);
+        ctx.stroke();
+      }
+
+      // Subtle ceramic pigment bowls resting along the main deck background
+      const bowls = [
+        { x: 108, c: '#3b8bff' }, // Lapis
+        { x: 132, c: '#f24c38' }, // Cinnabar
+        { x: 156, c: '#f5b822' }, // Ochre
+        { x: 760, c: '#2ec97f' }, // Verdigris
+        { x: 786, c: '#a955f2' }, // Tyrian
+      ];
+      for (let i = 0; i < bowls.length; i++) {
+        const b = bowls[i];
+        ctx.fillStyle = '#5c3c24';
+        ctx.beginPath();
+        ctx.ellipse(b.x, 445, 9, 4, 0, 0, Math.PI);
+        ctx.fill();
+        ctx.fillStyle = b.c;
+        ctx.globalAlpha = 0.65;
+        ctx.beginPath();
+        ctx.ellipse(b.x, 444, 7.5, 2.2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
       }
 
       // Warm parchment dust vignette & aged fresco plaster speckles
@@ -1904,6 +1983,14 @@
           ctx.lineTo(p.x + p.w, y);
           ctx.stroke();
         }
+
+        // Carved classical Corinthian-style capital & plinth base
+        ctx.fillStyle = PALETTE.stoneLight;
+        ctx.fillRect(p.x - 4, p.y + 4, p.w + 8, 10);
+        ctx.fillStyle = 'rgba(248, 224, 168, 0.28)';
+        ctx.fillRect(p.x - 4, p.y + 4, p.w + 8, 2);
+        ctx.fillStyle = PALETTE.stoneMid;
+        ctx.fillRect(p.x - 4, p.y + p.h - 24, p.w + 8, 12);
       }
       ctx.restore();
     }
