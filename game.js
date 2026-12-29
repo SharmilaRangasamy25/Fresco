@@ -247,25 +247,102 @@
   class AudioEngine {
     constructor() {
       this.ctx = null;
+      this.masterGain = null;
       this.muted = false;
+      this.volume = 0.7;
       this.lastTick = 0;
+      this.lastWarning = 0;
+      this.lastSunlight = 0;
+      this.musicTimer = null;
+      this.musicStep = 0;
     }
 
     unlock() {
-      if (this.muted) return;
       if (!this.ctx) {
         const AC = window.AudioContext || window.webkitAudioContext;
         if (!AC) return;
         this.ctx = new AC();
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = this.muted ? 0 : this.volume;
+        this.masterGain.connect(this.ctx.destination);
       }
       if (this.ctx.state === 'suspended') {
         this.ctx.resume().catch(() => {});
+      }
+      this.startMusic();
+    }
+
+    getOut() {
+      return this.masterGain || (this.ctx ? this.ctx.destination : null);
+    }
+
+    setVolume(v) {
+      this.volume = Math.max(0, Math.min(1, Number(v)));
+      if (this.masterGain && this.ctx) {
+        this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.03);
       }
     }
 
     toggleMute() {
       this.muted = !this.muted;
+      if (this.masterGain && this.ctx) {
+        this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.03);
+      }
       return this.muted;
+    }
+
+    startMusic() {
+      if (this.musicTimer || !this.ctx) return;
+      // Gentle Renaissance D-Dorian harp arpeggio pattern
+      const notes = [293.66, 349.23, 440.0, 523.25, 440.0, 349.23, 329.63, 392.0];
+      this.musicTimer = setInterval(() => {
+        if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+        const now = this.ctx.currentTime;
+        const freq = notes[this.musicStep % notes.length];
+        this.musicStep++;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now);
+        gain.gain.setValueAtTime(0.0008, now);
+        gain.gain.linearRampToValueAtTime(0.022, now + 0.06);
+        gain.gain.exponentialRampToValueAtTime(0.0005, now + 1.1);
+        osc.connect(gain);
+        gain.connect(this.getOut());
+        osc.start(now);
+        osc.stop(now + 1.15);
+      }, 950);
+    }
+
+    playSunlightActivate() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastSunlight < 0.8) return;
+      this.lastSunlight = now;
+      this.playChime([587.33, 880.0], 0.32, 0.04, 0.04);
+    }
+
+    playCrystalWarning() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastWarning < 0.65) return;
+      this.lastWarning = now;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(290, now);
+      osc.frequency.linearRampToValueAtTime(235, now + 0.14);
+      gain.gain.setValueAtTime(0.032, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(this.getOut());
+      osc.start(now);
+      osc.stop(now + 0.17);
+    }
+
+    playLose() {
+      // Soft descending Renaissance minor cadence
+      this.playChime([392.0, 349.23, 329.63, 261.63], 0.65, 0.06, 0.11);
     }
 
     playBrassTick(pitchScale = 1) {
@@ -284,7 +361,7 @@
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
 
       osc.connect(gain);
-      gain.connect(this.ctx.destination);
+      gain.connect(this.getOut());
       osc.start(now);
       osc.stop(now + 0.055);
     }
@@ -300,7 +377,7 @@
       gain.gain.setValueAtTime(0.065, now);
       gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
       osc.connect(gain);
-      gain.connect(this.ctx.destination);
+      gain.connect(this.getOut());
       osc.start(now);
       osc.stop(now + 0.085);
     }
@@ -330,7 +407,7 @@
 
       noise.connect(filter);
       filter.connect(gain);
-      gain.connect(this.ctx.destination);
+      gain.connect(this.getOut());
       noise.start(now);
       this.playChime([523.25, 659.25], 0.14, 0.045);
     }
@@ -409,7 +486,7 @@
         gain.gain.linearRampToValueAtTime(volume, t + 0.015);
         gain.gain.exponentialRampToValueAtTime(0.0008, t + duration);
         osc.connect(gain);
-        gain.connect(this.ctx.destination);
+        gain.connect(this.getOut());
         osc.start(t);
         osc.stop(t + duration + 0.02);
       });
@@ -4235,6 +4312,9 @@
 
       const edgeRatio = Math.abs(b.crystalPos) / b.halfLen;
       b.warning = MathUtils.clamp((edgeRatio - 0.55) / 0.4, 0, 1);
+      if (b.warning > 0.55) {
+        this.audio.playCrystalWarning();
+      }
 
       // If crystal slips off the edge, shatter, lose 1 life, and respawn centered
       if (Math.abs(b.crystalPos) > b.halfLen - 4) {
@@ -4254,6 +4334,7 @@
         b.angle = 0;
         this.audio.playBrassTick(0.6);
         if (this.lives <= 0) {
+          this.audio.playLose();
           this.overlayEnterTime = 0;
           this.state = 'failed';
         }
@@ -4524,6 +4605,7 @@
           this.state = this.levelIndex + 1 === LEVELS.length ? 'victory' : 'levelComplete';
         } else if (this.levelState.timeLeft <= 0) {
           this.lives = Math.max(0, this.lives - 1);
+          this.audio.playLose();
           this.overlayEnterTime = 0;
           this.state = 'timeout';
         }
@@ -4560,7 +4642,25 @@
       console.error('Fresco Catropic: #gameCanvas element not found.');
       return;
     }
-    window.frescoCatropicGame = new Game(canvas);
+    const game = new Game(canvas);
+    window.frescoCatropicGame = game;
+
+    const muteBtn = document.getElementById('muteBtn');
+    const volumeSlider = document.getElementById('volumeSlider');
+    if (muteBtn) {
+      muteBtn.addEventListener('click', () => {
+        game.audio.unlock();
+        const muted = game.audio.toggleMute();
+        muteBtn.textContent = muted ? '✕' : '♪';
+        game.buttons.mute.label = muted ? '✕' : '♪';
+      });
+    }
+    if (volumeSlider) {
+      volumeSlider.addEventListener('input', (e) => {
+        game.audio.unlock();
+        game.audio.setVolume(Number(e.target.value) / 100);
+      });
+    }
   }
 
   if (document.readyState === 'loading') {
