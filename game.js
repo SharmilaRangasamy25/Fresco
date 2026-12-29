@@ -1698,7 +1698,7 @@
       ctx.drawImage(this.bgCanvas, 0, 0);
 
       // 2. Twilight tinting as daylight sundial runs low
-      if (state === 'playing' || state === 'levelComplete' || state === 'timeout') {
+      if (state === 'playing' || state === 'levelComplete' || state === 'timeout' || state === 'failed') {
         const ratio = levelState.timeLeft / levelState.timeLimit;
         if (ratio < 0.4) {
           const dusk = (0.4 - ratio) / 0.4;
@@ -1785,6 +1785,8 @@
         this.drawLevelCompleteOverlay(ctx, game);
       } else if (state === 'timeout') {
         this.drawTimeoutOverlay(ctx, game);
+      } else if (state === 'failed') {
+        this.drawFailedOverlay(ctx, game);
       } else if (state === 'victory') {
         this.drawVictoryOverlay(ctx, game);
       }
@@ -3700,19 +3702,45 @@
 
     drawTimeoutOverlay(ctx, game) {
       const p = MathUtils.clamp(game.overlayEnterTime / 0.5, 0, 1);
-      this.drawModalCard(ctx, 450, 272, 390, 206, p);
+      this.drawModalCard(ctx, 450, 272, 410, 214, p);
 
       ctx.save();
       ctx.globalAlpha = MathUtils.easeOutCubic(p);
       ctx.textAlign = 'center';
       ctx.font = '700 24px Cinzel, Georgia, serif';
-      ctx.fillStyle = '#f28b74';
-      ctx.fillText('TWILIGHT FELL', 450, 214);
+      ctx.fillStyle = '#f2b36b';
+      ctx.fillText('TIME EXPIRED', 450, 210);
 
       ctx.font = 'italic 16px "Cormorant Garamond", Georgia, serif';
       ctx.fillStyle = PALETTE.parchment;
-      ctx.fillText('The sun passed beyond the oculus before the plaster set.', 450, 246);
-      ctx.fillText('Adjust your mirrors swiftly to seal the frescoes.', 450, 270);
+      ctx.fillText('The sun passed beyond the oculus before the plaster set.', 450, 240);
+      const sealed = game.levelState.frescoes.filter((f) => f.sealed).length;
+      const total = game.levelState.frescoes.length;
+      ctx.font = '600 11px Cinzel, Georgia, serif';
+      ctx.fillStyle = PALETTE.parchmentDim;
+      ctx.fillText(`FRESCOES SEALED: ${sealed} / ${total}   ·   SCORE ✦ ${game.score}`, 450, 272);
+
+      this.drawPrimaryButton(ctx, game.buttons.retry, game.getHover('retry'), game.time, true);
+      ctx.restore();
+    }
+
+    drawFailedOverlay(ctx, game) {
+      const p = MathUtils.clamp(game.overlayEnterTime / 0.5, 0, 1);
+      this.drawModalCard(ctx, 450, 272, 410, 214, p);
+
+      ctx.save();
+      ctx.globalAlpha = MathUtils.easeOutCubic(p);
+      ctx.textAlign = 'center';
+      ctx.font = '700 24px Cinzel, Georgia, serif';
+      ctx.fillStyle = '#f26a58';
+      ctx.fillText('OBJECTIVE FAILED', 450, 210);
+
+      ctx.font = 'italic 16px "Cormorant Garamond", Georgia, serif';
+      ctx.fillStyle = PALETTE.parchment;
+      ctx.fillText('The fragile crystal shattered and all lives were lost.', 450, 240);
+      ctx.font = '600 11px Cinzel, Georgia, serif';
+      ctx.fillStyle = PALETTE.parchmentDim;
+      ctx.fillText(`VAULT: ${game.levelState.name}   ·   SCORE ✦ ${game.score}`, 450, 272);
 
       this.drawPrimaryButton(ctx, game.buttons.retry, game.getHover('retry'), game.time, true);
       ctx.restore();
@@ -3850,7 +3878,7 @@
         targets.reset = this.hitButton(this.buttons.reset, px, py) ? 1 : 0;
         targets.mute = this.hitButton(this.buttons.mute, px, py) ? 1 : 0;
         if (this.state === 'levelComplete') targets.next = this.hitButton(this.buttons.next, px, py) ? 1 : 0;
-        if (this.state === 'timeout') targets.retry = this.hitButton(this.buttons.retry, px, py) ? 1 : 0;
+        if (this.state === 'timeout' || this.state === 'failed') targets.retry = this.hitButton(this.buttons.retry, px, py) ? 1 : 0;
         if (this.state === 'victory') targets.playAgain = this.hitButton(this.buttons.playAgain, px, py) ? 1 : 0;
       }
 
@@ -4022,9 +4050,10 @@
         this.advanceLevel();
         return;
       }
-      if (this.state === 'timeout' && (code === 'Enter' || code === 'Space' || code === 'KeyR')) {
+      if ((this.state === 'timeout' || this.state === 'failed') && (code === 'Enter' || code === 'Space' || code === 'KeyR')) {
         this.audio.playSnap();
         this.startTransition(() => {
+          this.lives = this.maxLives;
           this.loadLevel(this.levelIndex);
           this.state = 'playing';
           this.overlayEnterTime = 0;
@@ -4068,7 +4097,7 @@
         return true;
       }
       if (this.state === 'levelComplete') return this.hitButton(this.buttons.next, x, y);
-      if (this.state === 'timeout') return this.hitButton(this.buttons.retry, x, y);
+      if (this.state === 'timeout' || this.state === 'failed') return this.hitButton(this.buttons.retry, x, y);
       if (this.state === 'victory') return this.hitButton(this.buttons.playAgain, x, y);
       return false;
     }
@@ -4125,9 +4154,10 @@
       if (this.state === 'levelComplete' && this.hitButton(this.buttons.next, x, y)) {
         this.advanceLevel();
         return true;
-      } else if (this.state === 'timeout' && this.hitButton(this.buttons.retry, x, y)) {
+      } else if ((this.state === 'timeout' || this.state === 'failed') && this.hitButton(this.buttons.retry, x, y)) {
         this.audio.playSnap();
         this.startTransition(() => {
+          this.lives = this.maxLives;
           this.loadLevel(this.levelIndex);
           this.state = 'playing';
           this.overlayEnterTime = 0;
@@ -4210,7 +4240,7 @@
         this.audio.playBrassTick(0.6);
         if (this.lives <= 0) {
           this.overlayEnterTime = 0;
-          this.state = 'timeout';
+          this.state = 'failed';
         }
       }
     }
@@ -4227,7 +4257,7 @@
       // Advance entrance timers
       if (this.state === 'title') {
         this.titleEnterTime += dt;
-      } else if (this.state === 'levelComplete' || this.state === 'timeout' || this.state === 'victory') {
+      } else if (this.state === 'levelComplete' || this.state === 'timeout' || this.state === 'failed' || this.state === 'victory') {
         this.overlayEnterTime += dt;
       }
 
