@@ -597,7 +597,7 @@
       id: 1,
       name: 'I · The Cupola Opening',
       subtitle: 'Aim the brass mirror & polish the veiled reflector',
-      timeLimit: 110,
+      timeLimit: 150,
       oculus: { x: 200, y: 60, dx: 0, dy: 1 },
       spawn: { x: 140, y: 410 },
       platforms: [
@@ -615,13 +615,13 @@
       ],
       mirrors: [
         // Oculus (200,60)->M0(200,296) reflects right-up to M1(650,196)
-        { id: 'm0', x: 200, y: 296, kind: 'mirror', halfLen: 30, angle: deg(12),  hintAngle: deg(38.74), veiled: false },
+        { id: 'm0', x: 200, y: 296, kind: 'mirror', halfLen: 32, angle: deg(28),  hintAngle: deg(38.74), veiled: false },
         // M1(650,196) reflects down to Fresco0(650,362)
-        { id: 'm1', x: 650, y: 196, kind: 'mirror', halfLen: 30, angle: deg(148), hintAngle: deg(38.74), veiled: true },
+        { id: 'm1', x: 650, y: 196, kind: 'mirror', halfLen: 32, angle: deg(148), hintAngle: deg(38.74), veiled: true },
       ],
       glasses: [],
       frescoes: [
-        { id: 'f0', x: 650, y: 362, r: 28, color: PIGMENT.SUN, icon: 'sun' },
+        { id: 'f0', x: 650, y: 362, r: 32, color: PIGMENT.SUN, icon: 'sun' },
       ],
       sensors: [],
       shutters: [],
@@ -637,14 +637,14 @@
       id: 2,
       name: 'II · The Lapis Vault',
       subtitle: 'Pass golden sunlight through stained Lapis glass',
-      timeLimit: 120,
+      timeLimit: 105,
       oculus: { x: 200, y: 60, dx: 0, dy: 1 },
       spawn: { x: 130, y: 410 },
       platforms: [
         { x: 68,  y: 448, w: 764, h: 16, main: true },
         { x: 120, y: 248, w: 165, h: 14 },
         { x: 590, y: 248, w: 185, h: 14 },
-        { x: 350, y: 348, w: 170, h: 14 },
+        { x: 350, y: 348, w: 170, h: 14, unstable: true },
       ],
       ladders: [
         { x: 142, y1: 248, y2: 448 },
@@ -671,7 +671,9 @@
       ],
       sensors: [],
       shutters: [],
-      crates: [],
+      crates: [
+        { pivotX: 602, pivotY: 268, ropeLen: 96, w: 28, h: 26, amp: 0.45, speed: 1.15, phase: 0.3 },
+      ],
       goldLeaves: [
         { x: 200, y: 218 },
         { x: 435, y: 316 },
@@ -719,7 +721,9 @@
       ],
       sensors: [],
       shutters: [],
-      crates: [],
+      crates: [
+        { pivotX: 602, pivotY: 268, ropeLen: 96, w: 28, h: 26, amp: 0.45, speed: 1.15, phase: 0.3 },
+      ],
       goldLeaves: [
         { x: 210, y: 216 },
         { x: 450, y: 312 },
@@ -771,7 +775,9 @@
       ],
       sensors: [],
       shutters: [],
-      crates: [],
+      crates: [
+        { pivotX: 602, pivotY: 268, ropeLen: 96, w: 28, h: 26, amp: 0.45, speed: 1.15, phase: 0.3 },
+      ],
       goldLeaves: [
         { x: 205, y: 216 },
         { x: 450, y: 216 },
