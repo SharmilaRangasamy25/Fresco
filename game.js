@@ -1383,6 +1383,8 @@
     }
 
     bind() {
+      if (this._bound) return;
+      this._bound = true;
       window.addEventListener('keydown', (e) => {
         if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
           e.preventDefault();
@@ -3963,6 +3965,10 @@
       };
 
       this.hintTimer = 0;
+      this.crystalStability = 100;
+      this.lightEnergy = 0;
+      this.stabilityBonusAccum = 0;
+      this.levelScore = 0;
       if (this.balanceBeam) {
         this.balanceBeam.angle = 0;
         this.balanceBeam.crystalPos = 0;
@@ -3971,6 +3977,20 @@
       }
       this.player.reset(src.spawn.x, src.spawn.y);
       this.opticsResult = this.optics.trace(this.levelState);
+    }
+
+    resetLevelInstant() {
+      // Subtract points earned during the current unfinished attempt
+      this.score = Math.max(0, this.score - this.levelScore);
+      this.levelScore = 0;
+      this.lives = this.maxLives;
+      this.particles.particles.length = 0;
+      this.input.draggingMirror = null;
+      this.input.jumpQueued = false;
+      this.loadLevel(this.levelIndex);
+      this.state = 'playing';
+      this.overlayEnterTime = 0;
+      this.audio.playBrassTick(0.85);
     }
 
     findMirrorAt(x, y, radius) {
@@ -4069,8 +4089,7 @@
       if (this.state !== 'playing') return;
 
       if (code === 'KeyR') {
-        this.loadLevel(this.levelIndex);
-        this.audio.playBrassTick(0.8);
+        this.resetLevelInstant();
       } else if (code === 'KeyE') {
         this.polishNearbyMirror();
       } else if (code === 'KeyH') {
@@ -4138,11 +4157,7 @@
         return true;
       }
       if (this.hitButton(this.buttons.reset, x, y)) {
-        this.audio.playBrassTick(0.85);
-        this.startTransition(() => {
-          this.loadLevel(this.levelIndex);
-          this.state = 'playing';
-        }, 0.18, 0.28);
+        this.resetLevelInstant();
         return true;
       }
       if (this.hitButton(this.buttons.hint, x, y)) {
