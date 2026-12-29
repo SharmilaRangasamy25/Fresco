@@ -83,6 +83,21 @@
       return a + (b - a) * t;
     },
 
+    easeOutCubic(t) {
+      const k = Math.max(0, Math.min(1, t));
+      return 1 - Math.pow(1 - k, 3);
+    },
+
+    easeInCubic(t) {
+      const k = Math.max(0, Math.min(1, t));
+      return k * k * k;
+    },
+
+    easeInOutCubic(t) {
+      const k = Math.max(0, Math.min(1, t));
+      return k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    },
+
     dist(x1, y1, x2, y2) {
       return Math.hypot(x2 - x1, y2 - y1);
     },
@@ -1631,10 +1646,13 @@
       // 20. Active burst particles
       this.drawParticles(ctx, particles.particles);
 
-      // 21. In-canvas diegetic HUD bar
-      this.drawHUD(ctx, game);
+      // 21. In-canvas diegetic HUD bar (smoothly slides down when leaving title)
+      if (game.hudSlide > 0.01) {
+        const hudOffsetY = -CONFIG.HUD_HEIGHT * (1 - MathUtils.easeOutCubic(game.hudSlide));
+        this.drawHUD(ctx, game, hudOffsetY);
+      }
 
-      // 22. Overlay screens (title, levelComplete, timeout, victory)
+      // 22. Overlay screens with smooth entrance animations
       if (state === 'title') {
         this.drawTitleOverlay(ctx, game);
       } else if (state === 'levelComplete') {
@@ -1643,6 +1661,11 @@
         this.drawTimeoutOverlay(ctx, game);
       } else if (state === 'victory') {
         this.drawVictoryOverlay(ctx, game);
+      }
+
+      // 23. Gilded oculus aperture scene transition curtain
+      if (game.transition && game.transition.active) {
+        this.drawTransitionCurtain(ctx, game.transition, levelState.oculus);
       }
     }
 
@@ -2690,10 +2713,11 @@
       ctx.restore();
     }
 
-    drawHUD(ctx, game) {
+    drawHUD(ctx, game, offsetY = 0) {
       const H = CONFIG.HUD_HEIGHT;
       const W = CONFIG.WIDTH;
       ctx.save();
+      ctx.translate(0, offsetY);
 
       // Bar backdrop
       const barGrad = ctx.createLinearGradient(0, 0, 0, H);
@@ -2720,7 +2744,7 @@
       ctx.fillText(level.subtitle, 16, 36);
 
       // Center: Fresco seals + Sundial timer
-      const cx = W * 0.5 + 18;
+      const cx = W * 0.5 - 6;
       // Medallion progress dots
       for (let i = 0; i < total; i++) {
         const f = level.frescoes[i];
@@ -2740,7 +2764,7 @@
       ctx.fillText(`${sealed}/${total} FRESCOES`, cx, 36);
 
       // Daylight Sundial Gauge
-      const dialX = cx + 112;
+      const dialX = cx + 102;
       const ratio = MathUtils.clamp(level.timeLeft / level.timeLimit, 0, 1);
       ctx.fillStyle = 'rgba(0,0,0,0.45)';
       ctx.fillRect(dialX - 42, 11, 84, 8);
@@ -2764,21 +2788,25 @@
       ctx.font = '700 11px Cinzel, Georgia, serif';
       ctx.textAlign = 'right';
       ctx.fillStyle = '#ffe58a';
-      ctx.fillText(`✦ ${game.score}`, W - 166, 26);
+      ctx.fillText(`✦ ${game.score}`, W - 228, 26);
 
-      // HUD clickable icon buttons (Hint, Reset, Mute)
-      this.drawHUDButton(ctx, game.buttons.hint, game.hintTimer > 0);
-      this.drawHUDButton(ctx, game.buttons.reset, false);
-      this.drawHUDButton(ctx, game.buttons.mute, game.audio.muted);
+      // HUD clickable icon buttons (Menu, Hint, Reset, Mute)
+      this.drawHUDButton(ctx, game.buttons.menu, false, game.getHover('menu'));
+      this.drawHUDButton(ctx, game.buttons.hint, game.hintTimer > 0, game.getHover('hint'));
+      this.drawHUDButton(ctx, game.buttons.reset, false, game.getHover('reset'));
+      this.drawHUDButton(ctx, game.buttons.mute, game.audio.muted, game.getHover('mute'));
 
       ctx.restore();
     }
 
-    drawHUDButton(ctx, btn, active) {
+    drawHUDButton(ctx, btn, active, hover = 0) {
       ctx.save();
-      ctx.fillStyle = active ? 'rgba(182, 122, 46, 0.55)' : 'rgba(66, 44, 24, 0.72)';
-      ctx.strokeStyle = active ? '#fff0a8' : 'rgba(224, 185, 106, 0.5)';
-      ctx.lineWidth = 1.2;
+      const lit = Math.max(active ? 0.85 : 0, hover);
+      ctx.fillStyle = active
+        ? 'rgba(182, 122, 46, 0.6)'
+        : `rgba(${66 + Math.round(hover * 44)}, ${44 + Math.round(hover * 28)}, ${24 + Math.round(hover * 14)}, ${0.72 + hover * 0.2})`;
+      ctx.strokeStyle = lit > 0.2 ? `rgba(255, 240, 178, ${0.5 + lit * 0.45})` : 'rgba(224, 185, 106, 0.5)';
+      ctx.lineWidth = 1.2 + hover * 0.4;
       ctx.beginPath();
       ctx.roundRect(btn.x, btn.y, btn.w, btn.h, 4);
       ctx.fill();
@@ -2787,20 +2815,27 @@
       ctx.font = '700 10px Cinzel, Georgia, serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = active ? '#fff6d0' : PALETTE.parchment;
+      ctx.fillStyle = active || hover > 0.35 ? '#fff8da' : PALETTE.parchment;
       ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5 + 0.5);
       ctx.restore();
     }
 
-    drawModalCard(ctx, cx, cy, w, h) {
+    drawModalCard(ctx, cx, cy, w, h, progress = 1) {
+      const eased = MathUtils.easeOutCubic(progress);
       ctx.save();
       // Dim dome slightly
-      ctx.fillStyle = 'rgba(14, 8, 4, 0.58)';
+      ctx.fillStyle = `rgba(14, 8, 4, ${0.58 * eased})`;
       ctx.fillRect(0, CONFIG.HUD_HEIGHT, CONFIG.WIDTH, CONFIG.HEIGHT - CONFIG.HUD_HEIGHT);
 
+      const lift = (1 - eased) * 16;
+      const scale = 0.96 + eased * 0.04;
+      ctx.globalAlpha = eased;
+      ctx.translate(cx, cy + lift);
+      ctx.scale(scale, scale);
+
       // Parchment & dark walnut card
-      const x = cx - w * 0.5;
-      const y = cy - h * 0.5;
+      const x = -w * 0.5;
+      const y = -h * 0.5;
       const cardGrad = ctx.createLinearGradient(x, y, x, y + h);
       cardGrad.addColorStop(0, 'rgba(48, 32, 20, 0.96)');
       cardGrad.addColorStop(1, 'rgba(26, 17, 11, 0.96)');
@@ -2821,76 +2856,486 @@
       ctx.restore();
     }
 
-    drawPrimaryButton(ctx, btn) {
+    drawPrimaryButton(ctx, btn, hover = 0, time = 0, sheen = false) {
       ctx.save();
-      const g = ctx.createLinearGradient(btn.x, btn.y, btn.x, btn.y + btn.h);
-      g.addColorStop(0, '#ebd082');
-      g.addColorStop(0.55, '#b88332');
-      g.addColorStop(1, '#7c531b');
+      const cx = btn.x + btn.w * 0.5;
+      const cy = btn.y + btn.h * 0.5;
+      const scale = 1 + hover * 0.045;
+      ctx.translate(cx, cy);
+      ctx.scale(scale, scale);
+
+      const bw = btn.w;
+      const bh = btn.h;
+      const bx = -bw * 0.5;
+      const by = -bh * 0.5;
+
+      // Ambient warm halo pulse
+      const pulse = sheen ? 0.26 + Math.sin(time * 2.8) * 0.1 : 0.16;
+      const aura = ctx.createRadialGradient(0, 0, bh * 0.2, 0, 0, bw * 0.65);
+      aura.addColorStop(0, `rgba(255, 224, 130, ${pulse + hover * 0.25})`);
+      aura.addColorStop(1, 'rgba(255, 196, 80, 0)');
+      ctx.fillStyle = aura;
+      ctx.beginPath();
+      ctx.ellipse(0, 2, bw * 0.68, bh * 0.95, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Drop shadow
+      ctx.fillStyle = 'rgba(10, 5, 2, 0.55)';
+      ctx.beginPath();
+      ctx.roundRect(bx, by + 3, bw, bh, 6);
+      ctx.fill();
+
+      // Sculpted antique brass-gold gradient
+      const g = ctx.createLinearGradient(0, by, 0, by + bh);
+      g.addColorStop(0, hover > 0.2 ? '#fff2bd' : '#f2d98e');
+      g.addColorStop(0.5, hover > 0.2 ? '#d69d40' : '#be8734');
+      g.addColorStop(1, hover > 0.2 ? '#916220' : '#784f18');
       ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.roundRect(btn.x, btn.y, btn.w, btn.h, 5);
+      ctx.roundRect(bx, by, bw, bh, 6);
       ctx.fill();
-      ctx.strokeStyle = '#fff1c4';
-      ctx.lineWidth = 1.5;
+
+      // Sweeping specular light glint across button
+      if (sheen) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 6);
+        ctx.clip();
+        const cycle = (time * 0.48) % 1;
+        const gx = bx - 60 + cycle * (bw + 160);
+        const sg = ctx.createLinearGradient(gx - 28, 0, gx + 28, 0);
+        sg.addColorStop(0, 'rgba(255,255,255,0)');
+        sg.addColorStop(0.5, 'rgba(255,252,232,0.42)');
+        sg.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = sg;
+        ctx.beginPath();
+        ctx.moveTo(gx - 34, by);
+        ctx.lineTo(gx + 10, by);
+        ctx.lineTo(gx - 14, by + bh);
+        ctx.lineTo(gx - 58, by + bh);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Inner engraved highlight bevel
+      ctx.strokeStyle = hover > 0.2 ? '#fff9dc' : '#fff0c0';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 6);
       ctx.stroke();
 
-      ctx.font = '700 13px Cinzel, Georgia, serif';
+      ctx.strokeStyle = 'rgba(60, 34, 10, 0.35)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(bx + 3, by + 3, bw - 6, bh - 6, 4);
+      ctx.stroke();
+
+      // Crisp button typography
+      ctx.font = `800 ${bh >= 44 ? 14 : 13}px Cinzel, Georgia, serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#1e1208';
-      ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5 + 1);
+      ctx.fillStyle = '#201307';
+      ctx.fillText(btn.label, 0, 1);
       ctx.restore();
     }
 
     drawTitleOverlay(ctx, game) {
-      this.drawModalCard(ctx, 450, 272, 470, 268);
+      const W = CONFIG.WIDTH;
+      const H = CONFIG.HEIGHT;
+      const t = game.titleEnterTime;
+      const time = game.time;
+
+      // Helper for staggered entrance fade & upward glide
+      const stage = (delay, dur = 0.55) => {
+        const p = MathUtils.clamp((t - delay) / dur, 0, 1);
+        return MathUtils.easeOutCubic(p);
+      };
+
+      const bgAlpha = stage(0, 0.45);
+      const emblemP = stage(0.05, 0.5);
+      const titleP = stage(0.12, 0.62);
+      const subP = stage(0.26, 0.55);
+      const cardsP = stage(0.38, 0.6);
+      const vaultsP = stage(0.5, 0.55);
+      const ctaP = stage(0.58, 0.55);
 
       ctx.save();
-      ctx.textAlign = 'center';
+
+      // Soft warm atmospheric vignette scrim — preserves live sunlit beams & dome scaffold
+      const scrim = ctx.createRadialGradient(W * 0.5, H * 0.44, 65, W * 0.5, H * 0.5, 560);
+      scrim.addColorStop(0, `rgba(22, 14, 8, ${0.62 * bgAlpha})`);
+      scrim.addColorStop(0.58, `rgba(18, 11, 6, ${0.52 * bgAlpha})`);
+      scrim.addColorStop(1, `rgba(10, 6, 3, ${0.72 * bgAlpha})`);
+      ctx.fillStyle = scrim;
+      ctx.fillRect(0, 0, W, H);
+
+      // Subtle architectural brass hairline frame inset inside viewport
+      ctx.strokeStyle = `rgba(236, 208, 132, ${0.24 * bgAlpha})`;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(18, 16, W - 36, H - 32);
+
+      // --- 1. Floating Gilded Compass Star Emblem ---
+      ctx.save();
+      ctx.globalAlpha = emblemP;
+      ctx.translate(W * 0.5, 68 + (1 - emblemP) * 14);
+      const starGlow = ctx.createRadialGradient(0, 0, 2, 0, 0, 28);
+      starGlow.addColorStop(0, 'rgba(255, 232, 146, 0.55)');
+      starGlow.addColorStop(1, 'rgba(255, 200, 80, 0)');
+      ctx.fillStyle = starGlow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 28, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.rotate(time * 0.14);
+      ctx.strokeStyle = PALETTE.brassBright;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 14, 0, Math.PI * 2);
+      ctx.stroke();
       ctx.fillStyle = PALETTE.brassGleam;
-      ctx.font = '900 32px Cinzel, Georgia, serif';
-      ctx.fillText('FRESCO CATROPIC', 450, 198);
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4;
+        const len = i % 2 === 0 ? 19 : 11;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a - 0.16) * 4, Math.sin(a - 0.16) * 4);
+        ctx.lineTo(Math.cos(a) * len, Math.sin(a) * len);
+        ctx.lineTo(Math.cos(a + 0.16) * 4, Math.sin(a + 0.16) * 4);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
 
-      ctx.font = 'italic 16px "Cormorant Garamond", Georgia, serif';
-      ctx.fillStyle = PALETTE.parchment;
-      ctx.fillText('Direct the sun’s beam across the vaulted dome scaffold.', 450, 228);
-      ctx.fillText('Tint light with pigment glass and awaken every fresco before dusk.', 450, 250);
+      // --- 2. Main Title: FRESCO CATROPIC (with animated gold-leaf shimmer) ---
+      ctx.save();
+      ctx.globalAlpha = titleP;
+      ctx.translate(W * 0.5, 134 + (1 - titleP) * 18);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 42px Cinzel, Georgia, serif';
 
-      // Decorative level select row
-      ctx.font = '600 10px Cinzel, Georgia, serif';
-      ctx.fillStyle = PALETTE.parchmentDim;
-      ctx.fillText('SELECT VAULT', 450, 278);
+      // Ambient dark halo for razor-sharp contrast over bright god-rays
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
+      ctx.shadowBlur = 18;
+      ctx.shadowOffsetY = 4;
+
+      const shimmerPos = ((time * 0.24) % 1) * 680 - 340;
+      const titleGrad = ctx.createLinearGradient(shimmerPos - 140, -24, shimmerPos + 140, 24);
+      titleGrad.addColorStop(0.0, '#c6933d');
+      titleGrad.addColorStop(0.32, '#f0d283');
+      titleGrad.addColorStop(0.5, '#fff9df');
+      titleGrad.addColorStop(0.68, '#e8c46e');
+      titleGrad.addColorStop(1.0, '#b57e2d');
+      ctx.fillStyle = titleGrad;
+      ctx.fillText('FRESCO CATROPIC', 0, 0);
+
+      // Subtle gilded outline edge
+      ctx.shadowColor = 'transparent';
+      ctx.strokeStyle = 'rgba(255, 244, 200, 0.22)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeText('FRESCO CATROPIC', 0, 0);
+      ctx.restore();
+
+      // --- 3. Ornamental Divider & Subtitle ---
+      ctx.save();
+      ctx.globalAlpha = subP;
+      ctx.translate(W * 0.5, 162 + (1 - subP) * 12);
+      const lineW = 195 * subP;
+      const divGradL = ctx.createLinearGradient(-lineW, 0, 0, 0);
+      divGradL.addColorStop(0, 'rgba(224,185,106,0)');
+      divGradL.addColorStop(1, '#efd286');
+      ctx.strokeStyle = divGradL;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-lineW, 0);
+      ctx.lineTo(-10, 0);
+      ctx.stroke();
+
+      const divGradR = ctx.createLinearGradient(0, 0, lineW, 0);
+      divGradR.addColorStop(0, '#efd286');
+      divGradR.addColorStop(1, 'rgba(224,185,106,0)');
+      ctx.strokeStyle = divGradR;
+      ctx.beginPath();
+      ctx.moveTo(10, 0);
+      ctx.lineTo(lineW, 0);
+      ctx.stroke();
+
+      // Center crystal diamond
+      ctx.fillStyle = '#fff5ce';
+      ctx.beginPath();
+      ctx.moveTo(0, -5);
+      ctx.lineTo(6, 0);
+      ctx.lineTo(0, 5);
+      ctx.lineTo(-6, 0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Subtitle
+      ctx.font = 'italic 600 19px "Cormorant Garamond", Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.shadowColor = 'rgba(0,0,0,0.85)';
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = '#f8ead0';
+      ctx.fillText('Master the light , Balance the crystal', 0, 26);
+      ctx.restore();
+
+      // --- 4. Instructions Panel (3 sleek glass-parchment cards) ---
+      ctx.save();
+      ctx.globalAlpha = cardsP;
+      const cardLift = (1 - cardsP) * 16;
+      const cards = [
+        {
+          icon: 'mirror',
+          title: 'AIM MIRRORS',
+          line1: 'Drag or scroll brass reflectors',
+          line2: 'to redirect the oculus beam',
+        },
+        {
+          icon: 'crystal',
+          title: 'BALANCE CRYSTAL',
+          line1: 'Tint through pigment glass',
+          line2: '& split rays to seal every fresco',
+        },
+        {
+          icon: 'artisan',
+          title: 'CLIMB & POLISH',
+          line1: 'A/D · W/S · Space on scaffolds',
+          line2: 'Press E to brush dusty mirrors',
+        },
+      ];
+      const cw = 204;
+      const ch = 82;
+      const gap = 16;
+      const totalW = cards.length * cw + (cards.length - 1) * gap;
+      const startX = (W - totalW) * 0.5;
+      const cy = 212 + cardLift;
+
+      for (let i = 0; i < cards.length; i++) {
+        const c = cards[i];
+        const cx = startX + i * (cw + gap);
+
+        // Card backdrop
+        const cg = ctx.createLinearGradient(cx, cy, cx, cy + ch);
+        cg.addColorStop(0, 'rgba(42, 28, 18, 0.78)');
+        cg.addColorStop(1, 'rgba(24, 15, 9, 0.84)');
+        ctx.fillStyle = cg;
+        ctx.beginPath();
+        ctx.roundRect(cx, cy, cw, ch, 7);
+        ctx.fill();
+
+        ctx.strokeStyle = 'rgba(228, 192, 114, 0.34)';
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+
+        // Top subtle glint
+        ctx.fillStyle = 'rgba(255, 240, 196, 0.14)';
+        ctx.fillRect(cx + 12, cy + 1, cw - 24, 1);
+
+        // Custom mini vector icon
+        this.drawInstructionIcon(ctx, c.icon, cx + cw * 0.5, cy + 20, time + i * 0.7);
+
+        ctx.textAlign = 'center';
+        ctx.font = '700 10.5px Cinzel, Georgia, serif';
+        ctx.fillStyle = PALETTE.brassGleam;
+        ctx.fillText(c.title, cx + cw * 0.5, cy + 43);
+
+        ctx.font = '500 12.2px "Cormorant Garamond", Georgia, serif';
+        ctx.fillStyle = '#e8d7b6';
+        ctx.fillText(c.line1, cx + cw * 0.5, cy + 59);
+        ctx.fillText(c.line2, cx + cw * 0.5, cy + 73);
+      }
+      ctx.restore();
+
+      // --- 5. Compact Vault Selector (I – VI) ---
+      ctx.save();
+      ctx.globalAlpha = vaultsP;
+      const vLift = (1 - vaultsP) * 14;
+      ctx.textAlign = 'center';
+      ctx.font = '600 9.5px Cinzel, Georgia, serif';
+      ctx.fillStyle = 'rgba(226, 204, 162, 0.78)';
+      ctx.fillText('SELECT VAULT', W * 0.5, 316 + vLift);
 
       for (let i = 0; i < game.levelButtons.length; i++) {
         const b = game.levelButtons[i];
         const selected = i === game.levelIndex;
+        const hover = game.getHover(`vault_${i}`);
         const stars = game.bestStars[i] || 0;
-        ctx.fillStyle = selected ? 'rgba(224, 185, 106, 0.35)' : 'rgba(22, 14, 9, 0.72)';
-        ctx.strokeStyle = selected ? '#fff0ad' : 'rgba(224, 185, 106, 0.45)';
-        ctx.lineWidth = selected ? 2 : 1;
+        const by = b.y + vLift - hover * 2.5;
+
+        ctx.fillStyle = selected
+          ? 'rgba(224, 185, 106, 0.34)'
+          : `rgba(${30 + Math.round(hover * 34)}, ${20 + Math.round(hover * 22)}, ${12 + Math.round(hover * 10)}, 0.82)`;
+        ctx.strokeStyle = selected
+          ? '#fff2ba'
+          : hover > 0.2
+            ? 'rgba(248, 224, 154, 0.82)'
+            : 'rgba(224, 185, 106, 0.42)';
+        ctx.lineWidth = selected ? 2 : 1.1;
         ctx.beginPath();
-        ctx.roundRect(b.x, b.y, b.w, b.h, 4);
+        ctx.roundRect(b.x, by, b.w, b.h, 5);
         ctx.fill();
         ctx.stroke();
 
         ctx.font = '700 12px Cinzel, Georgia, serif';
-        ctx.fillStyle = selected ? '#fff2bd' : PALETTE.parchment;
-        ctx.fillText(b.label, b.x + b.w * 0.5, b.y + 18);
+        ctx.fillStyle = selected || hover > 0.3 ? '#fff6cf' : PALETTE.parchment;
+        ctx.fillText(b.label, b.x + b.w * 0.5, by + 17);
 
         ctx.font = '10px Georgia, serif';
         ctx.fillStyle = stars > 0 ? '#ffd866' : 'rgba(255,255,255,0.22)';
-        ctx.fillText('★'.repeat(stars) + '☆'.repeat(3 - stars), b.x + b.w * 0.5, b.y + 33);
+        ctx.fillText('★'.repeat(stars) + '☆'.repeat(3 - stars), b.x + b.w * 0.5, by + 32);
       }
+      ctx.restore();
 
-      this.drawPrimaryButton(ctx, game.buttons.start);
+      // --- 6. Sculpted START GAME Button ---
+      ctx.save();
+      ctx.globalAlpha = ctaP;
+      ctx.translate(0, (1 - ctaP) * 16);
+      this.drawPrimaryButton(ctx, game.buttons.start, game.getHover('start'), time, true);
+      ctx.restore();
+
+      // --- 7. Subtle bottom whisper ---
+      ctx.save();
+      ctx.globalAlpha = ctaP * 0.72;
+      ctx.textAlign = 'center';
+      ctx.font = 'italic 13px "Cormorant Garamond", Georgia, serif';
+      ctx.fillStyle = '#d4bf96';
+      ctx.fillText('Press Enter or Space to begin  ·  H for hints in-game  ·  M to mute', W * 0.5, 464);
+      ctx.restore();
+
+      ctx.restore();
+    }
+
+    drawInstructionIcon(ctx, type, x, y, t) {
+      ctx.save();
+      ctx.translate(x, y);
+      if (type === 'mirror') {
+        ctx.rotate(-0.45 + Math.sin(t * 1.4) * 0.14);
+        ctx.fillStyle = PALETTE.brassMid;
+        ctx.beginPath();
+        ctx.roundRect(-14, -4, 28, 8, 3);
+        ctx.fill();
+        ctx.fillStyle = '#f2fbff';
+        ctx.fillRect(-11, -1.6, 22, 3.2);
+        ctx.fillStyle = PALETTE.brassGleam;
+        ctx.beginPath();
+        ctx.arc(0, 0, 3.4, 0, Math.PI * 2);
+        ctx.fill();
+        // Tiny reflected spark ray
+        ctx.strokeStyle = 'rgba(255, 224, 130, 0.8)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(-7, -11);
+        ctx.lineTo(0, -3);
+        ctx.lineTo(9, -11);
+        ctx.stroke();
+      } else if (type === 'crystal') {
+        // Glowing diamond prism with soft cyan-gold aura
+        const g = ctx.createRadialGradient(0, 0, 1, 0, 0, 13);
+        g.addColorStop(0, 'rgba(130, 238, 255, 0.65)');
+        g.addColorStop(1, 'rgba(66, 148, 255, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, 13, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#9ef1ff';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(0, -9);
+        ctx.lineTo(8, 0);
+        ctx.lineTo(0, 9);
+        ctx.lineTo(-8, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Split tiny rays
+        ctx.strokeStyle = 'rgba(255, 220, 110, 0.85)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(-16, 0);
+        ctx.lineTo(-8, 0);
+        ctx.moveTo(8, 0);
+        ctx.lineTo(16, 0);
+        ctx.stroke();
+        ctx.strokeStyle = 'rgba(84, 174, 255, 0.85)';
+        ctx.beginPath();
+        ctx.moveTo(4, -5);
+        ctx.lineTo(13, -10);
+        ctx.stroke();
+      } else {
+        // Miniature timber ladder + Renaissance beret spark
+        ctx.strokeStyle = PALETTE.rope;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(-7, -9);
+        ctx.lineTo(-7, 9);
+        ctx.moveTo(7, -9);
+        ctx.lineTo(7, 9);
+        ctx.stroke();
+        ctx.strokeStyle = PALETTE.woodLight;
+        ctx.lineWidth = 2;
+        for (const ry of [-5, 0, 5]) {
+          ctx.beginPath();
+          ctx.moveTo(-7, ry);
+          ctx.lineTo(7, ry);
+          ctx.stroke();
+        }
+        // Subtle polish star
+        ctx.fillStyle = '#ffe994';
+        ctx.beginPath();
+        ctx.arc(11, -7, 2.1 + Math.sin(t * 4) * 0.4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    drawTransitionCurtain(ctx, tr, oculus) {
+      const W = CONFIG.WIDTH;
+      const H = CONFIG.HEIGHT;
+      const cx = oculus ? oculus.x : W * 0.5;
+      const cy = oculus ? Math.max(90, oculus.y + 120) : H * 0.5;
+      const maxR = Math.hypot(W, H) * 0.72;
+
+      ctx.save();
+      if (tr.phase === 'out') {
+        const p = MathUtils.easeInCubic(MathUtils.clamp(tr.timer / tr.outDuration, 0, 1));
+        // Soft warm sepia-gold fade wash
+        ctx.fillStyle = `rgba(22, 14, 8, ${p * 0.94})`;
+        ctx.fillRect(0, 0, W, H);
+
+        // Converging sunlit ring
+        const r = MathUtils.lerp(maxR, 36, p);
+        const glow = ctx.createRadialGradient(cx, cy, Math.max(2, r * 0.12), cx, cy, r);
+        glow.addColorStop(0, `rgba(255, 232, 152, ${p * 0.45})`);
+        glow.addColorStop(1, 'rgba(255, 200, 90, 0)');
+        ctx.fillStyle = glow;
+        ctx.fillRect(0, 0, W, H);
+      } else {
+        const p = MathUtils.easeOutCubic(MathUtils.clamp(tr.timer / tr.inDuration, 0, 1));
+        const alpha = 1 - p;
+        // Expanding golden light bloom revealing the new dome
+        ctx.fillStyle = `rgba(22, 14, 8, ${alpha * 0.94})`;
+        ctx.fillRect(0, 0, W, H);
+
+        const r = MathUtils.lerp(40, maxR, p);
+        const bloom = ctx.createRadialGradient(cx, cy, 4, cx, cy, r);
+        bloom.addColorStop(0, `rgba(255, 240, 178, ${alpha * 0.55})`);
+        bloom.addColorStop(0.5, `rgba(232, 180, 92, ${alpha * 0.25})`);
+        bloom.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = bloom;
+        ctx.fillRect(0, 0, W, H);
+      }
       ctx.restore();
     }
 
     drawLevelCompleteOverlay(ctx, game) {
-      this.drawModalCard(ctx, 450, 272, 410, 224);
+      const p = MathUtils.clamp(game.overlayEnterTime / 0.5, 0, 1);
+      this.drawModalCard(ctx, 450, 272, 410, 224, p);
 
       ctx.save();
+      ctx.globalAlpha = MathUtils.easeOutCubic(p);
       ctx.textAlign = 'center';
       ctx.font = '700 24px Cinzel, Georgia, serif';
       ctx.fillStyle = PALETTE.brassGleam;
@@ -2910,14 +3355,16 @@
       ctx.fillStyle = PALETTE.parchmentDim;
       ctx.fillText(`TOTAL SCORE  ✦ ${game.score}`, 450, 304);
 
-      this.drawPrimaryButton(ctx, game.buttons.next);
+      this.drawPrimaryButton(ctx, game.buttons.next, game.getHover('next'), game.time, true);
       ctx.restore();
     }
 
     drawTimeoutOverlay(ctx, game) {
-      this.drawModalCard(ctx, 450, 272, 390, 206);
+      const p = MathUtils.clamp(game.overlayEnterTime / 0.5, 0, 1);
+      this.drawModalCard(ctx, 450, 272, 390, 206, p);
 
       ctx.save();
+      ctx.globalAlpha = MathUtils.easeOutCubic(p);
       ctx.textAlign = 'center';
       ctx.font = '700 24px Cinzel, Georgia, serif';
       ctx.fillStyle = '#f28b74';
@@ -2928,14 +3375,16 @@
       ctx.fillText('The sun passed beyond the oculus before the plaster set.', 450, 246);
       ctx.fillText('Adjust your mirrors swiftly to seal the frescoes.', 450, 270);
 
-      this.drawPrimaryButton(ctx, game.buttons.retry);
+      this.drawPrimaryButton(ctx, game.buttons.retry, game.getHover('retry'), game.time, true);
       ctx.restore();
     }
 
     drawVictoryOverlay(ctx, game) {
-      this.drawModalCard(ctx, 450, 272, 460, 248);
+      const p = MathUtils.clamp(game.overlayEnterTime / 0.55, 0, 1);
+      this.drawModalCard(ctx, 450, 272, 460, 248, p);
 
       ctx.save();
+      ctx.globalAlpha = MathUtils.easeOutCubic(p);
       ctx.textAlign = 'center';
       ctx.font = '900 26px Cinzel, Georgia, serif';
       ctx.fillStyle = PALETTE.brassGleam;
@@ -2954,7 +3403,7 @@
       ctx.fillStyle = PALETTE.parchmentDim;
       ctx.fillText(`FINAL SCORE  ✦ ${game.score}`, 450, 306);
 
-      this.drawPrimaryButton(ctx, game.buttons.playAgain);
+      this.drawPrimaryButton(ctx, game.buttons.playAgain, game.getHover('playAgain'), game.time, true);
       ctx.restore();
     }
   }
@@ -2982,11 +3431,26 @@
       this.lastFrame = 0;
       this.bestStars = this.loadProgress();
 
+      // Smooth UI entrance, hover & gilded scene transitions
+      this.titleEnterTime = 0;
+      this.overlayEnterTime = 0;
+      this.hudSlide = 0;
+      this.hoverLevels = {};
+      this.transition = {
+        active: false,
+        phase: 'out',
+        timer: 0,
+        outDuration: 0.3,
+        inDuration: 0.44,
+        onMidpoint: null,
+      };
+
       this.buttons = {
+        menu:      { x: 682, y: 10, w: 54, h: 24, label: 'MENU' },
         hint:      { x: 742, y: 10, w: 50, h: 24, label: 'HINT' },
         reset:     { x: 798, y: 10, w: 46, h: 24, label: '↺' },
         mute:      { x: 850, y: 10, w: 36, h: 24, label: '♪' },
-        start:     { x: 358, y: 344, w: 184, h: 40, label: 'BEGIN WORK' },
+        start:     { x: 338, y: 382, w: 224, h: 48, label: 'START GAME' },
         next:      { x: 358, y: 326, w: 184, h: 40, label: 'NEXT VAULT' },
         retry:     { x: 358, y: 304, w: 184, h: 40, label: 'TRY AGAIN' },
         playAgain: { x: 358, y: 332, w: 184, h: 40, label: 'PAINT ANEW' },
@@ -2995,17 +3459,63 @@
       this.levelButtons = LEVELS.map((lvl, idx) => ({
         index: idx,
         x: 274 + idx * 60,
-        y: 288,
+        y: 324,
         w: 52,
         h: 42,
         label: ['I', 'II', 'III', 'IV', 'V', 'VI'][idx],
       }));
 
-      this.loadLevel(0);
+      // Showcase Vault IV behind start screen initially for dazzling colored beams
+      this.loadLevel(3);
+      this.levelIndex = 0;
       this.opticsResult = this.optics.trace(this.levelState);
       this.handleDPR();
       window.addEventListener('resize', () => this.handleDPR());
       this.startLoop();
+    }
+
+    getHover(key) {
+      return this.hoverLevels[key] || 0;
+    }
+
+    updateHoverStates(dt) {
+      const px = this.input.pointerX;
+      const py = this.input.pointerY;
+      const targets = {};
+
+      if (this.state === 'title') {
+        targets.start = this.hitButton(this.buttons.start, px, py) ? 1 : 0;
+        for (let i = 0; i < this.levelButtons.length; i++) {
+          targets[`vault_${i}`] = this.hitButton(this.levelButtons[i], px, py) ? 1 : 0;
+        }
+      } else {
+        targets.menu = this.hitButton(this.buttons.menu, px, py) ? 1 : 0;
+        targets.hint = this.hitButton(this.buttons.hint, px, py) ? 1 : 0;
+        targets.reset = this.hitButton(this.buttons.reset, px, py) ? 1 : 0;
+        targets.mute = this.hitButton(this.buttons.mute, px, py) ? 1 : 0;
+        if (this.state === 'levelComplete') targets.next = this.hitButton(this.buttons.next, px, py) ? 1 : 0;
+        if (this.state === 'timeout') targets.retry = this.hitButton(this.buttons.retry, px, py) ? 1 : 0;
+        if (this.state === 'victory') targets.playAgain = this.hitButton(this.buttons.playAgain, px, py) ? 1 : 0;
+      }
+
+      const keys = new Set([...Object.keys(this.hoverLevels), ...Object.keys(targets)]);
+      keys.forEach((k) => {
+        const cur = this.hoverLevels[k] || 0;
+        const tgt = targets[k] || 0;
+        this.hoverLevels[k] = MathUtils.lerp(cur, tgt, Math.min(1, dt * 13));
+      });
+    }
+
+    startTransition(onMidpoint, outDuration = 0.3, inDuration = 0.44) {
+      if (this.transition.active) return;
+      this.transition = {
+        active: true,
+        phase: 'out',
+        timer: 0,
+        outDuration,
+        inDuration,
+        onMidpoint,
+      };
     }
 
     handleDPR() {
@@ -3136,6 +3646,8 @@
         return;
       }
 
+      if (this.transition.active) return;
+
       if (this.state === 'title' && (code === 'Enter' || code === 'Space')) {
         this.startPlaying(this.levelIndex);
         return;
@@ -3145,8 +3657,12 @@
         return;
       }
       if (this.state === 'timeout' && (code === 'Enter' || code === 'Space' || code === 'KeyR')) {
-        this.loadLevel(this.levelIndex);
-        this.state = 'playing';
+        this.audio.playSnap();
+        this.startTransition(() => {
+          this.loadLevel(this.levelIndex);
+          this.state = 'playing';
+          this.overlayEnterTime = 0;
+        });
         return;
       }
       if (this.state === 'victory' && (code === 'Enter' || code === 'Space')) {
@@ -3173,16 +3689,17 @@
     }
 
     isOverInteractiveButton(x, y) {
+      if (this.state === 'title') {
+        if (this.hitButton(this.buttons.start, x, y)) return true;
+        return this.levelButtons.some((b) => this.hitButton(b, x, y));
+      }
       if (
+        this.hitButton(this.buttons.menu, x, y) ||
         this.hitButton(this.buttons.hint, x, y) ||
         this.hitButton(this.buttons.reset, x, y) ||
         this.hitButton(this.buttons.mute, x, y)
       ) {
         return true;
-      }
-      if (this.state === 'title') {
-        if (this.hitButton(this.buttons.start, x, y)) return true;
-        return this.levelButtons.some((b) => this.hitButton(b, x, y));
       }
       if (this.state === 'levelComplete') return this.hitButton(this.buttons.next, x, y);
       if (this.state === 'timeout') return this.hitButton(this.buttons.retry, x, y);
@@ -3191,28 +3708,13 @@
     }
 
     handleButtonClick(x, y) {
-      if (this.hitButton(this.buttons.mute, x, y)) {
-        const muted = this.audio.toggleMute();
-        this.buttons.mute.label = muted ? '✕' : '♪';
-        return true;
-      }
-      if (this.hitButton(this.buttons.reset, x, y)) {
-        this.loadLevel(this.levelIndex);
-        if (this.state !== 'title') this.state = 'playing';
-        this.audio.playBrassTick(0.85);
-        return true;
-      }
-      if (this.hitButton(this.buttons.hint, x, y)) {
-        this.hintTimer = this.hintTimer > 0 ? 0 : 6.0;
-        this.audio.playSnap();
-        return true;
-      }
+      if (this.transition.active) return true;
 
       if (this.state === 'title') {
         for (let i = 0; i < this.levelButtons.length; i++) {
           const b = this.levelButtons[i];
           if (this.hitButton(b, x, y)) {
-            this.loadLevel(b.index);
+            this.levelIndex = b.index;
             this.audio.playBrassTick(1.1);
             return true;
           }
@@ -3221,12 +3723,49 @@
           this.startPlaying(this.levelIndex);
           return true;
         }
-      } else if (this.state === 'levelComplete' && this.hitButton(this.buttons.next, x, y)) {
+        return false;
+      }
+
+      if (this.hitButton(this.buttons.menu, x, y)) {
+        this.audio.playBrassTick(0.9);
+        this.startTransition(() => {
+          this.state = 'title';
+          this.titleEnterTime = 0;
+          const selected = this.levelIndex;
+          this.loadLevel(3); // Restore luminous crystal showcase backdrop
+          this.levelIndex = selected;
+        });
+        return true;
+      }
+      if (this.hitButton(this.buttons.mute, x, y)) {
+        const muted = this.audio.toggleMute();
+        this.buttons.mute.label = muted ? '✕' : '♪';
+        return true;
+      }
+      if (this.hitButton(this.buttons.reset, x, y)) {
+        this.audio.playBrassTick(0.85);
+        this.startTransition(() => {
+          this.loadLevel(this.levelIndex);
+          this.state = 'playing';
+        }, 0.18, 0.28);
+        return true;
+      }
+      if (this.hitButton(this.buttons.hint, x, y)) {
+        this.hintTimer = this.hintTimer > 0 ? 0 : 6.0;
+        this.audio.playSnap();
+        return true;
+      }
+
+      if (this.state === 'levelComplete' && this.hitButton(this.buttons.next, x, y)) {
         this.advanceLevel();
         return true;
       } else if (this.state === 'timeout' && this.hitButton(this.buttons.retry, x, y)) {
-        this.loadLevel(this.levelIndex);
-        this.state = 'playing';
+        this.audio.playSnap();
+        this.startTransition(() => {
+          this.loadLevel(this.levelIndex);
+          this.state = 'playing';
+          this.overlayEnterTime = 0;
+        });
         return true;
       } else if (this.state === 'victory' && this.hitButton(this.buttons.playAgain, x, y)) {
         this.score = 0;
@@ -3237,23 +3776,58 @@
     }
 
     startPlaying(idx) {
-      this.loadLevel(idx);
-      this.state = 'playing';
       this.audio.playSnap();
+      this.startTransition(() => {
+        this.loadLevel(idx);
+        this.state = 'playing';
+        this.overlayEnterTime = 0;
+      });
     }
 
     advanceLevel() {
+      this.audio.playSnap();
       if (this.levelIndex + 1 < LEVELS.length) {
-        this.loadLevel(this.levelIndex + 1);
-        this.state = 'playing';
+        this.startTransition(() => {
+          this.loadLevel(this.levelIndex + 1);
+          this.state = 'playing';
+          this.overlayEnterTime = 0;
+        });
       } else {
         this.state = 'victory';
+        this.overlayEnterTime = 0;
       }
     }
 
     update(dt) {
       this.time += dt;
       this.particles.update(dt, this.time);
+      this.updateHoverStates(dt);
+
+      // Smooth HUD slide (hidden on title, glides down smoothly into gameplay)
+      const targetHud = this.state === 'title' ? 0 : 1;
+      this.hudSlide = MathUtils.lerp(this.hudSlide, targetHud, Math.min(1, dt * 8));
+
+      // Advance entrance timers
+      if (this.state === 'title') {
+        this.titleEnterTime += dt;
+      } else if (this.state === 'levelComplete' || this.state === 'timeout' || this.state === 'victory') {
+        this.overlayEnterTime += dt;
+      }
+
+      // Advance gilded scene transition curtain
+      if (this.transition.active) {
+        const tr = this.transition;
+        tr.timer += dt;
+        if (tr.phase === 'out' && tr.timer >= tr.outDuration) {
+          tr.phase = 'in';
+          tr.timer = 0;
+          if (typeof tr.onMidpoint === 'function') {
+            tr.onMidpoint();
+          }
+        } else if (tr.phase === 'in' && tr.timer >= tr.inDuration) {
+          tr.active = false;
+        }
+      }
 
       // Keep swinging crates gently alive even on title backdrop
       for (let i = 0; i < this.levelState.crates.length; i++) {
@@ -3261,6 +3835,20 @@
         const angle = Math.sin(this.time * c.speed + c.phase) * c.amp;
         c.cx = c.pivotX + Math.sin(angle) * c.ropeLen;
         c.cy = c.pivotY + Math.cos(angle) * c.ropeLen;
+      }
+
+      // Ambient breathing crystal beam showcase on the start screen
+      if (this.state === 'title') {
+        const breath = Math.sin(this.time * 0.55) * deg(2.2);
+        for (let i = 0; i < this.levelState.mirrors.length; i++) {
+          const m = this.levelState.mirrors[i];
+          m.veiled = false;
+          if (m.hintAngle !== undefined) {
+            m.angle = MathUtils.normalizeAngle(m.hintAngle + (i % 2 === 0 ? breath : -breath * 0.5));
+          }
+        }
+        this.opticsResult = this.optics.trace(this.levelState);
+        return;
       }
 
       if (this.state === 'playing') {
@@ -3394,8 +3982,10 @@
           }
           this.score += Math.round(this.levelState.timeLeft * 5);
           this.audio.playLevelComplete();
+          this.overlayEnterTime = 0;
           this.state = this.levelIndex + 1 === LEVELS.length ? 'victory' : 'levelComplete';
         } else if (this.levelState.timeLeft <= 0) {
+          this.overlayEnterTime = 0;
           this.state = 'timeout';
         }
       } else {
