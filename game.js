@@ -3764,6 +3764,9 @@
       this.state = 'title'; // 'title' | 'playing' | 'levelComplete' | 'timeout' | 'victory'
       this.levelIndex = 0;
       this.score = 0;
+      this.levelScore = 0;
+      this.levelScores = new Array(LEVELS.length).fill(0);
+      this.stabilityBonusAccum = 0;
       // Lives & Crystal Balance Beam
       this.lives = 3;
       this.maxLives = 3;
@@ -4373,6 +4376,16 @@
         const targetEnergy = MathUtils.clamp(segPower + glassPower + frescoPower, 10, 100);
         this.lightEnergy = MathUtils.lerp(this.lightEnergy, targetEnergy, Math.min(1, dt * 5));
 
+        // Award steady bonus points for maintaining high crystal stability (>= 85%)
+        if (this.crystalStability >= 85) {
+          this.stabilityBonusAccum += dt * 10;
+          if (this.stabilityBonusAccum >= 10) {
+            this.score += 10;
+            this.levelScore += 10;
+            this.stabilityBonusAccum -= 10;
+          }
+        }
+
         // Update sensors & sliding wooden shutters
         for (let i = 0; i < this.levelState.shutters.length; i++) {
           const sh = this.levelState.shutters[i];
@@ -4454,7 +4467,13 @@
             this.bestStars[this.levelIndex] = stars;
             this.saveProgress();
           }
-          this.score += Math.round(this.levelState.timeLeft * 5);
+          const timeBonus = Math.round(this.levelState.timeLeft * 5);
+          const stabilityBonus = Math.round(this.crystalStability * 2);
+          this.score += timeBonus + stabilityBonus;
+          this.levelScore += timeBonus + stabilityBonus;
+          if (this.levelScore > (this.levelScores[this.levelIndex] || 0)) {
+            this.levelScores[this.levelIndex] = this.levelScore;
+          }
           this.audio.playLevelComplete();
           this.overlayEnterTime = 0;
           this.state = this.levelIndex + 1 === LEVELS.length ? 'victory' : 'levelComplete';
