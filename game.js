@@ -661,7 +661,7 @@
       platforms: [
         { x: 68,  y: 448, w: 764, h: 16, main: true },
         { x: 100, y: 248, w: 170, h: 14 },
-        { x: 380, y: 248, w: 140, h: 14 },
+        { x: 380, y: 248, w: 140, h: 14, unstable: true },
         { x: 635, y: 248, w: 160, h: 14 },
       ],
       ladders: [
@@ -714,7 +714,7 @@
         { x: 68,  y: 448, w: 764, h: 16, main: true },
         { x: 120, y: 232, w: 185, h: 14 },
         { x: 580, y: 248, w: 200, h: 14 },
-        { x: 365, y: 338, w: 170, h: 14 },
+        { x: 365, y: 338, w: 170, h: 14, unstable: true },
       ],
       ladders: [
         { x: 274, y1: 232, y2: 448 },
@@ -768,7 +768,7 @@
         { x: 68,  y: 448, w: 764, h: 16, main: true },
         { x: 645, y: 220, w: 170, h: 14 },
         { x: 94,  y: 342, w: 155, h: 14 },
-        { x: 350, y: 342, w: 195, h: 14 },
+        { x: 350, y: 342, w: 195, h: 14, unstable: true },
       ],
       ladders: [
         { x: 794, y1: 220, y2: 448 },
@@ -1234,10 +1234,15 @@
         if (this.vy >= 0) {
           for (let i = 0; i < level.platforms.length; i++) {
             const p = level.platforms[i];
+            if (p.state === 'fallen') continue;
             if (dropThrough && !p.main) continue;
             const overlapX = this.x + this.w - 3 > p.x && this.x + 3 < p.x + p.w;
             if (overlapX && prevBottom <= p.y + 8 && this.y + this.h >= p.y) {
               this.y = p.y - this.h;
+              if (p.unstable && p.state === 'solid') {
+                p.state = 'shaking';
+                p.timer = 1.1;
+              }
               if (!prevGrounded && this.vy > 180) {
                 this.scaleX = 1.18;
                 this.scaleY = 0.82;
@@ -1895,12 +1900,31 @@
       ctx.save();
       for (let i = 0; i < platforms.length; i++) {
         const p = platforms[i];
+        if (p.state === 'fallen') {
+          // Ghost dashed outline showing where the unstable plank will reform
+          ctx.strokeStyle = 'rgba(232, 198, 132, 0.32)';
+          ctx.lineWidth = 1.4;
+          ctx.setLineDash([6, 5]);
+          ctx.strokeRect(p.x, p.y, p.w, p.h);
+          ctx.setLineDash([]);
+          continue;
+        }
+        const shakeX = p.state === 'shaking' ? Math.sin(performance.now() * 0.05) * 2.5 : 0;
+        const shakeY = p.state === 'shaking' ? Math.cos(performance.now() * 0.04) * 1.2 : 0;
+        ctx.save();
+        ctx.translate(shakeX, shakeY);
         // Plank body gradient
         const g = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
-        g.addColorStop(0, PALETTE.woodHighlight);
-        g.addColorStop(0.22, PALETTE.woodLight);
-        g.addColorStop(0.68, PALETTE.woodMid);
-        g.addColorStop(1, PALETTE.woodDark);
+        if (p.unstable) {
+          g.addColorStop(0, p.state === 'shaking' ? '#e8a872' : '#c98e52');
+          g.addColorStop(0.55, p.state === 'shaking' ? '#9c522c' : '#854e27');
+          g.addColorStop(1, '#422212');
+        } else {
+          g.addColorStop(0, PALETTE.woodHighlight);
+          g.addColorStop(0.22, PALETTE.woodLight);
+          g.addColorStop(0.68, PALETTE.woodMid);
+          g.addColorStop(1, PALETTE.woodDark);
+        }
         ctx.fillStyle = g;
         ctx.fillRect(p.x, p.y, p.w, p.h);
 
@@ -1930,6 +1954,7 @@
           ctx.arc(bx, p.y + p.h * 0.5, 2, 0, Math.PI * 2);
           ctx.fill();
         }
+        ctx.restore();
       }
       ctx.restore();
     }
@@ -3886,7 +3911,11 @@
         timeLimit: src.timeLimit,
         timeLeft: src.timeLimit,
         oculus: { ...src.oculus },
-        platforms: src.platforms.map((p) => ({ ...p })),
+        platforms: src.platforms.map((p) => ({
+          ...p,
+          state: 'solid', // 'solid' | 'shaking' | 'fallen'
+          timer: 0,
+        })),
         ladders: src.ladders.map((l) => ({ ...l })),
         pillars: src.pillars.map((p) => ({ ...p })),
         mirrors: src.mirrors.map((m) => ({ ...m })),
@@ -4239,6 +4268,38 @@
       if (this.state === 'playing') {
         this.levelState.timeLeft = Math.max(0, this.levelState.timeLeft - dt);
         if (this.hintTimer > 0) this.hintTimer = Math.max(0, this.hintTimer - dt);
+
+        // Update unstable scaffold platforms (fair shake → drop → reform cycle)
+        for (let i = 0; i < this.levelState.platforms.length; i++) {
+          const p = this.levelState.platforms[i];
+          if (!p.unstable) continue;
+          if (p.state === 'shaking') {
+            p.timer -= dt;
+            if (Math.random() < dt * 10) {
+              this.particles.emit(p.x + Math.random() * p.w, p.y + p.h, 1, {
+                color: '#d9bc8c',
+                speedMin: 10,
+                speedMax: 35,
+                sizeMin: 1.4,
+                sizeMax: 2.6,
+                lifeMin: 0.3,
+                lifeMax: 0.6,
+                gravity: 160,
+              });
+            }
+            if (p.timer <= 0) {
+              p.state = 'fallen';
+              p.timer = 2.4;
+              this.audio.playBrassTick(0.65);
+            }
+          } else if (p.state === 'fallen') {
+            p.timer -= dt;
+            if (p.timer <= 0) {
+              p.state = 'solid';
+              p.timer = 0;
+            }
+          }
+        }
 
         // Update apprentice artisan movement
         this.player.update(dt, this.input, this.levelState, this.audio, this.particles);
