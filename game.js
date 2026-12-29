@@ -1,0 +1,3442 @@
+/* ==========================================================================
+   Fresco Catropic — Renaissance Dome Scaffold Light-Reflection Game
+   Logical Viewport: 900 x 500 (Responsive CSS + DPR Crisp Scaling)
+
+   Architecture Overview:
+   1. CONFIG & PALETTE     — Dimensions, physics constants, Renaissance theme
+   2. MathUtils            — Vector ops, ray intersections, reflection math
+   3. PigmentSystem        — Optical color bitmask mixing & spectral rendering
+   4. AudioEngine          — Procedural Web Audio brass/harp/plaster synthesis
+   5. ParticleSystem       — Dust motes, chalk clouds, pigment sparks, glints
+   6. LevelData            — 6 handcrafted, geometrically verified dome levels
+   7. OpticsEngine         — Multi-bounce raytracer (mirrors, splitters, glass)
+   8. Player               — Apprentice artisan physics, ladders, scarf trail
+   9. InputHandler         — Responsive pointer/touch mirror aiming & keyboard
+   10. DomeRenderer        — Cached dome masonry, timber scaffolds, volumetric rays
+   11. Game                — State machine, fixed-clamped loop, HUD & storage
+   ========================================================================== */
+
+(() => {
+  'use strict';
+
+  /* ------------------------------------------------------------------------
+     1. CONFIG & PALETTE
+     ------------------------------------------------------------------------ */
+  const CONFIG = {
+    WIDTH: 900,
+    HEIGHT: 500,
+    HUD_HEIGHT: 44,
+    MAX_DT: 0.05,
+    MAX_BOUNCES: 14,
+    MAX_RAYS: 36,
+    RAY_MAX_DIST: 1200,
+    EPSILON: 0.001,
+
+    // Artisan movement
+    GRAVITY: 980,
+    MOVE_SPEED: 215,
+    CLIMB_SPEED: 140,
+    JUMP_SPEED: 435,
+    COYOTE_TIME: 0.11,
+    JUMP_BUFFER: 0.12,
+    PLAYER_W: 18,
+    PLAYER_H: 38,
+    POLISH_RADIUS: 52,
+    MIRROR_GRAB_RADIUS: 38,
+
+    // Fresco sealing
+    CHARGE_RATE: 0.85,
+    DECAY_RATE: 0.12,
+    STORAGE_KEY: 'fresco_catropic_progress_v1',
+  };
+
+  const PALETTE = {
+    stoneDark: '#23160f',
+    stoneMid: '#3d281b',
+    stoneWarm: '#5b3c28',
+    stoneLight: '#855a3b',
+    parchment: '#f2e0bd',
+    parchmentDim: '#b89b72',
+    sanguine: '#a63e28',
+    woodDark: '#3f2614',
+    woodMid: '#6e4526',
+    woodLight: '#9e6b3d',
+    woodHighlight: '#c6925c',
+    rope: '#b89a64',
+    brassDark: '#69491c',
+    brassMid: '#b58638',
+    brassBright: '#ecd084',
+    brassGleam: '#fff3c9',
+    iron: '#2b2a28',
+    copper: '#c46c3d',
+  };
+
+  /* ------------------------------------------------------------------------
+     2. MathUtils
+     ------------------------------------------------------------------------ */
+  const MathUtils = {
+    clamp(val, min, max) {
+      return val < min ? min : val > max ? max : val;
+    },
+
+    lerp(a, b, t) {
+      return a + (b - a) * t;
+    },
+
+    dist(x1, y1, x2, y2) {
+      return Math.hypot(x2 - x1, y2 - y1);
+    },
+
+    norm(x, y) {
+      const len = Math.hypot(x, y);
+      if (len < 1e-9) return { x: 0, y: -1 };
+      return { x: x / len, y: y / len };
+    },
+
+    dot(ax, ay, bx, by) {
+      return ax * bx + ay * by;
+    },
+
+    normalizeAngle(rad) {
+      let a = rad % Math.PI;
+      if (a < 0) a += Math.PI;
+      return a;
+    },
+
+    angleDiffHalfTurn(a, b) {
+      let d = (a - b) % Math.PI;
+      if (d > Math.PI / 2) d -= Math.PI;
+      if (d < -Math.PI / 2) d += Math.PI;
+      return d;
+    },
+
+    /**
+     * Exact mirror surface angle (rad) that reflects incoming ray from `from`
+     * toward `to` off mirror pivot `at`. Used for sinopia hint guides.
+     */
+    idealMirrorAngle(from, at, to) {
+      const uIn = this.norm(at.x - from.x, at.y - from.y);
+      const uOut = this.norm(to.x - at.x, to.y - at.y);
+      const n = this.norm(uOut.x - uIn.x, uOut.y - uIn.y);
+      return this.normalizeAngle(Math.atan2(n.y, n.x) + Math.PI / 2);
+    },
+
+    /** Ray (ox,oy)+t*(dx,dy) vs line segment (x1,y1)-(x2,y2). Returns {t,x,y,u} or null */
+    raySegment(ox, oy, dx, dy, x1, y1, x2, y2) {
+      const sx = x2 - x1;
+      const sy = y2 - y1;
+      const denom = dx * sy - dy * sx;
+      if (Math.abs(denom) < 1e-7) return null;
+      const qpx = x1 - ox;
+      const qpy = y1 - oy;
+      const t = (qpx * sy - qpy * sx) / denom;
+      const u = (qpx * dy - qpy * dx) / denom;
+      if (t > 0.5 && u >= -0.02 && u <= 1.02) {
+        return { t, x: ox + dx * t, y: oy + dy * t, u };
+      }
+      return null;
+    },
+
+    /** Ray vs Circle (cx, cy, r). Returns earliest hit {t, x, y, exitT} or null */
+    rayCircle(ox, oy, dx, dy, cx, cy, r) {
+      const fx = ox - cx;
+      const fy = oy - cy;
+      const b = 2 * (fx * dx + fy * dy);
+      const c = fx * fx + fy * fy - r * r;
+      const disc = b * b - 4 * c;
+      if (disc < 0) return null;
+      const s = Math.sqrt(disc);
+      const t1 = (-b - s) * 0.5;
+      const t2 = (-b + s) * 0.5;
+      if (t1 > 0.5) {
+        return { t: t1, exitT: t2, x: ox + dx * t1, y: oy + dy * t1 };
+      }
+      if (t2 > 0.5 && t1 < -r * 0.25) {
+        // Ray starts inside circle — ignore self hit
+        return null;
+      }
+      return null;
+    },
+
+    /** Ray vs Axis-Aligned Rectangle (x, y, w, h). Returns {t, x, y} or null */
+    rayRect(ox, oy, dx, dy, rx, ry, rw, rh) {
+      const invX = Math.abs(dx) > 1e-7 ? 1 / dx : 1e9;
+      const invY = Math.abs(dy) > 1e-7 ? 1 / dy : 1e9;
+      const t1 = (rx - ox) * invX;
+      const t2 = (rx + rw - ox) * invX;
+      const t3 = (ry - oy) * invY;
+      const t4 = (ry + rh - oy) * invY;
+      const tmin = Math.max(Math.min(t1, t2), Math.min(t3, t4));
+      const tmax = Math.min(Math.max(t1, t2), Math.max(t3, t4));
+      if (tmax < 0.5 || tmin > tmax) return null;
+      const t = tmin > 0.5 ? tmin : tmax;
+      if (t <= 0.5) return null;
+      return { t, x: ox + dx * t, y: oy + dy * t };
+    },
+
+    /** Reflect unit direction (dx,dy) across surface angle theta (double-sided). */
+    reflectRay(dx, dy, theta) {
+      let nx = -Math.sin(theta);
+      let ny = Math.cos(theta);
+      let d = dx * nx + dy * ny;
+      if (d > 0) {
+        nx = -nx;
+        ny = -ny;
+        d = -d;
+      }
+      return {
+        dx: dx - 2 * d * nx,
+        dy: dy - 2 * d * ny,
+      };
+    },
+  };
+
+  /* ------------------------------------------------------------------------
+     3. PigmentSystem — Bitmask Optical Color Mixing
+     ------------------------------------------------------------------------ */
+  const PIGMENT = {
+    SUN: 0,
+    LAPIS: 1,
+    CINNABAR: 2,
+    OCHRE: 4,
+    TYRIAN: 3,    // Lapis + Cinnabar
+    VERDIGRIS: 5, // Lapis + Ochre
+    VERMILION: 6, // Cinnabar + Ochre
+    PRISMATIC: 7, // All three
+  };
+
+  const PigmentSystem = {
+    INFO: {
+      0: { name: 'Sunlight',   core: '#fff9df', glow: 'rgba(255, 224, 130, 0.85)', hex: '#f7d56e', dark: '#a67b24' },
+      1: { name: 'Lapis',      core: '#d8eaff', glow: 'rgba(66, 148, 255, 0.88)',  hex: '#3b8bff', dark: '#1c448a' },
+      2: { name: 'Cinnabar',   core: '#ffe0dc', glow: 'rgba(255, 86, 64, 0.88)',   hex: '#f24c38', dark: '#8c2218' },
+      3: { name: 'Tyrian',     core: '#f0dcff', glow: 'rgba(182, 92, 255, 0.88)',  hex: '#a955f2', dark: '#54218a' },
+      4: { name: 'Ochre',      core: '#fff4cc', glow: 'rgba(255, 200, 48, 0.88)',  hex: '#f5b822', dark: '#94660c' },
+      5: { name: 'Verdigris',  core: '#d8ffeb', glow: 'rgba(54, 214, 138, 0.88)',  hex: '#2ec97f', dark: '#166e46' },
+      6: { name: 'Vermilion',  core: '#ffe8d1', glow: 'rgba(255, 140, 40, 0.88)',  hex: '#f58222', dark: '#8f400c' },
+      7: { name: 'Prismatic',  core: '#ffffff', glow: 'rgba(245, 232, 255, 0.9)',  hex: '#e8dff5', dark: '#7c6f8f' },
+    },
+
+    get(mask) {
+      return this.INFO[mask & 7] || this.INFO[0];
+    },
+
+    mix(beamColor, filterColor) {
+      return (beamColor | filterColor) & 7;
+    },
+  };
+
+  /* ------------------------------------------------------------------------
+     4. AudioEngine — Procedural Web Audio Renaissance Synth
+     ------------------------------------------------------------------------ */
+  class AudioEngine {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+      this.lastTick = 0;
+    }
+
+    unlock() {
+      if (this.muted) return;
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+      }
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    }
+
+    toggleMute() {
+      this.muted = !this.muted;
+      return this.muted;
+    }
+
+    playBrassTick(pitchScale = 1) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastTick < 0.045) return;
+      this.lastTick = now;
+
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(520 * pitchScale, now);
+      osc.frequency.exponentialRampToValueAtTime(210 * pitchScale, now + 0.045);
+
+      gain.gain.setValueAtTime(0.055, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
+
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.055);
+    }
+
+    playSnap() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.exponentialRampToValueAtTime(1180, now + 0.06);
+      gain.gain.setValueAtTime(0.065, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.085);
+    }
+
+    playPolish() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      // Soft chalk brush noise burst
+      const len = Math.floor(this.ctx.sampleRate * 0.22);
+      const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) {
+        data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      }
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buf;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(1600, now);
+      filter.frequency.exponentialRampToValueAtTime(3200, now + 0.22);
+      filter.Q.value = 1.4;
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.11, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+      noise.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.ctx.destination);
+      noise.start(now);
+      this.playChime([523.25, 659.25], 0.14, 0.045);
+    }
+
+    playGoldLeaf() {
+      this.playChime([783.99, 1046.5, 1318.5], 0.18, 0.055);
+    }
+
+    playStep() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(135, now);
+      osc.frequency.exponentialRampToValueAtTime(58, now + 0.055);
+      gain.gain.setValueAtTime(0.05, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.065);
+    }
+
+    playJump() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(190, now);
+      osc.frequency.exponentialRampToValueAtTime(340, now + 0.09);
+      gain.gain.setValueAtTime(0.045, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.105);
+    }
+
+    playFrescoSeal() {
+      // Warm Renaissance lute/harp triad arpeggio
+      this.playChime([392.0, 493.88, 587.33, 783.99, 987.77], 0.55, 0.075, 0.065);
+    }
+
+    playShutterOpen() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.linearRampToValueAtTime(330, now + 0.25);
+      gain.gain.setValueAtTime(0.06, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+      osc.connect(gain);
+      gain.connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.32);
+    }
+
+    playLevelComplete() {
+      this.playChime([261.63, 329.63, 392.0, 523.25, 659.25, 783.99, 1046.5], 0.9, 0.08, 0.085);
+    }
+
+    playChime(freqs, duration = 0.4, volume = 0.06, stagger = 0.05) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      freqs.forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        const t = now + i * stagger;
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(volume, t + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0008, t + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + duration + 0.02);
+      });
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     5. ParticleSystem — Dust Motes, Chalk Puffs & Pigment Sparkles
+     ------------------------------------------------------------------------ */
+  class ParticleSystem {
+    constructor() {
+      this.particles = [];
+      this.motes = [];
+      this.initAmbientMotes(48);
+    }
+
+    initAmbientMotes(count) {
+      this.motes.length = 0;
+      for (let i = 0; i < count; i++) {
+        this.motes.push({
+          x: Math.random() * CONFIG.WIDTH,
+          y: 50 + Math.random() * (CONFIG.HEIGHT - 80),
+          vx: (Math.random() - 0.5) * 14,
+          vy: -4 - Math.random() * 10,
+          r: 0.9 + Math.random() * 2.1,
+          phase: Math.random() * Math.PI * 2,
+          alpha: 0.16 + Math.random() * 0.36,
+        });
+      }
+    }
+
+    emit(x, y, count, opts = {}) {
+      const {
+        color = '#ffe8a3',
+        speedMin = 25,
+        speedMax = 110,
+        sizeMin = 1.8,
+        sizeMax = 4.2,
+        lifeMin = 0.35,
+        lifeMax = 0.85,
+        gravity = 90,
+        spread = Math.PI * 2,
+        angle = 0,
+      } = opts;
+
+      for (let i = 0; i < count; i++) {
+        const a = angle + (Math.random() - 0.5) * spread;
+        const spd = speedMin + Math.random() * (speedMax - speedMin);
+        this.particles.push({
+          x,
+          y,
+          vx: Math.cos(a) * spd,
+          vy: Math.sin(a) * spd,
+          r: sizeMin + Math.random() * (sizeMax - sizeMin),
+          color,
+          life: 0,
+          maxLife: lifeMin + Math.random() * (lifeMax - lifeMin),
+          gravity,
+        });
+      }
+    }
+
+    update(dt, time) {
+      for (let i = 0; i < this.motes.length; i++) {
+        const m = this.motes[i];
+        m.x += (m.vx + Math.sin(time * 0.6 + m.phase) * 8) * dt;
+        m.y += m.vy * dt;
+        if (m.y < 48) {
+          m.y = CONFIG.HEIGHT - 36;
+          m.x = 70 + Math.random() * (CONFIG.WIDTH - 140);
+        }
+        if (m.x < 40) m.x = CONFIG.WIDTH - 40;
+        if (m.x > CONFIG.WIDTH - 40) m.x = 40;
+      }
+
+      for (let i = this.particles.length - 1; i >= 0; i--) {
+        const p = this.particles[i];
+        p.life += dt;
+        if (p.life >= p.maxLife) {
+          this.particles.splice(i, 1);
+          continue;
+        }
+        p.vy += p.gravity * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.vx *= 0.985;
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     6. LevelData — 6 Geometrically Verified Renaissance Dome Puzzles
+     ------------------------------------------------------------------------
+     Coordinate invariants:
+       - Top HUD strip: y = 0..44
+       - Oculus source: y = 60
+       - Lower scaffold deck: y = 448 (player stands on top edge)
+       - Platforms are non-blocking for light (clean sightlines!)
+       - Stone piers, closed shutters, and swinging crates block light
+       - Every mirror specifies `angle` (initial) and `hintAngle` (solution)
+     ------------------------------------------------------------------------ */
+  function deg(d) {
+    return (d * Math.PI) / 180;
+  }
+
+  const LEVELS = [
+    {
+      id: 1,
+      name: 'I · The Cupola Opening',
+      subtitle: 'Aim the brass mirror & polish the veiled reflector',
+      timeLimit: 110,
+      oculus: { x: 200, y: 60, dx: 0, dy: 1 },
+      spawn: { x: 140, y: 410 },
+      platforms: [
+        { x: 68,  y: 448, w: 764, h: 16, main: true },
+        { x: 540, y: 244, w: 230, h: 14 },
+        { x: 320, y: 344, w: 165, h: 14 },
+      ],
+      ladders: [
+        { x: 716, y1: 244, y2: 448 },
+        { x: 356, y1: 344, y2: 448 },
+      ],
+      pillars: [
+        { x: 58,  y: 44, w: 18, h: 420 },
+        { x: 824, y: 44, w: 18, h: 420 },
+      ],
+      mirrors: [
+        // Oculus (200,60)->M0(200,296) reflects right-up to M1(650,196)
+        { id: 'm0', x: 200, y: 296, kind: 'mirror', halfLen: 30, angle: deg(12),  hintAngle: deg(38.74), veiled: false },
+        // M1(650,196) reflects down to Fresco0(650,362)
+        { id: 'm1', x: 650, y: 196, kind: 'mirror', halfLen: 30, angle: deg(148), hintAngle: deg(38.74), veiled: true },
+      ],
+      glasses: [],
+      frescoes: [
+        { id: 'f0', x: 650, y: 362, r: 28, color: PIGMENT.SUN, icon: 'sun' },
+      ],
+      sensors: [],
+      shutters: [],
+      crates: [],
+      goldLeaves: [
+        { x: 405, y: 312 },
+        { x: 600, y: 212 },
+        { x: 716, y: 342 },
+      ],
+    },
+
+    {
+      id: 2,
+      name: 'II · The Lapis Vault',
+      subtitle: 'Pass golden sunlight through stained Lapis glass',
+      timeLimit: 120,
+      oculus: { x: 200, y: 60, dx: 0, dy: 1 },
+      spawn: { x: 130, y: 410 },
+      platforms: [
+        { x: 68,  y: 448, w: 764, h: 16, main: true },
+        { x: 120, y: 248, w: 165, h: 14 },
+        { x: 590, y: 248, w: 185, h: 14 },
+        { x: 350, y: 348, w: 170, h: 14 },
+      ],
+      ladders: [
+        { x: 142, y1: 248, y2: 448 },
+        { x: 742, y1: 248, y2: 448 },
+      ],
+      pillars: [
+        { x: 58,  y: 44, w: 18, h: 420 },
+        { x: 824, y: 44, w: 18, h: 420 },
+      ],
+      mirrors: [
+        // Oculus(200,60)->M0(200,198) reflects right through f0(sun) & Lapis glass -> M1(690,198)
+        { id: 'm0', x: 200, y: 198, kind: 'mirror', halfLen: 30, angle: deg(20),  hintAngle: deg(45),  veiled: false },
+        // M1(690,198) veiled -> down to M2(690,372)
+        { id: 'm1', x: 690, y: 198, kind: 'mirror', halfLen: 30, angle: deg(110), hintAngle: deg(45),  veiled: true },
+        // M2(690,372) -> left to f1(lapis) at (465,372)
+        { id: 'm2', x: 690, y: 372, kind: 'mirror', halfLen: 30, angle: deg(16),  hintAngle: deg(135), veiled: false },
+      ],
+      glasses: [
+        { id: 'g0', x: 475, y: 198, r: 24, color: PIGMENT.LAPIS },
+      ],
+      frescoes: [
+        { id: 'f0', x: 335, y: 198, r: 26, color: PIGMENT.SUN,   icon: 'laurel' },
+        { id: 'f1', x: 465, y: 372, r: 28, color: PIGMENT.LAPIS, icon: 'dove' },
+      ],
+      sensors: [],
+      shutters: [],
+      crates: [],
+      goldLeaves: [
+        { x: 200, y: 218 },
+        { x: 435, y: 316 },
+        { x: 742, y: 330 },
+        { x: 635, y: 216 },
+      ],
+    },
+
+    {
+      id: 3,
+      name: 'III · Twin Lanterns',
+      subtitle: 'Half-silvered crystal splits light in two directions',
+      timeLimit: 125,
+      oculus: { x: 450, y: 60, dx: 0, dy: 1 },
+      spawn: { x: 118, y: 410 },
+      platforms: [
+        { x: 68,  y: 448, w: 764, h: 16, main: true },
+        { x: 130, y: 248, w: 170, h: 14 },
+        { x: 600, y: 248, w: 180, h: 14 },
+        { x: 355, y: 344, w: 190, h: 14 },
+      ],
+      ladders: [
+        { x: 158, y1: 248, y2: 448 },
+        { x: 746, y1: 248, y2: 448 },
+      ],
+      pillars: [
+        { x: 58,  y: 44, w: 18, h: 420 },
+        { x: 824, y: 44, w: 18, h: 420 },
+      ],
+      mirrors: [
+        // Splitter at (450,198): transmits down, reflects right to M2(705,198)
+        { id: 'm0', x: 450, y: 198, kind: 'splitter', halfLen: 32, angle: deg(18),  hintAngle: deg(45),  veiled: false },
+        // Bottom M1(450,372): reflects down ray left through Cinnabar -> f0(215,372)
+        { id: 'm1', x: 450, y: 372, kind: 'mirror',   halfLen: 30, angle: deg(165), hintAngle: deg(135), veiled: false },
+        // Right M2(705,198) veiled: reflects right ray down through Ochre -> f1(705,372)
+        { id: 'm2', x: 705, y: 198, kind: 'mirror',   halfLen: 30, angle: deg(92),  hintAngle: deg(45),  veiled: true },
+      ],
+      glasses: [
+        { id: 'g0', x: 450, y: 286, r: 23, color: PIGMENT.CINNABAR },
+        { id: 'g1', x: 705, y: 286, r: 23, color: PIGMENT.OCHRE },
+      ],
+      frescoes: [
+        { id: 'f0', x: 215, y: 372, r: 28, color: PIGMENT.CINNABAR, icon: 'chalice' },
+        { id: 'f1', x: 705, y: 372, r: 28, color: PIGMENT.OCHRE,    icon: 'sun' },
+      ],
+      sensors: [],
+      shutters: [],
+      crates: [],
+      goldLeaves: [
+        { x: 210, y: 216 },
+        { x: 450, y: 312 },
+        { x: 642, y: 216 },
+        { x: 746, y: 330 },
+      ],
+    },
+
+    {
+      id: 4,
+      name: 'IV · Alchemist’s Crossing',
+      subtitle: 'Blend pigments: Lapis + Ochre = Verdigris, Lapis + Cinnabar = Tyrian',
+      timeLimit: 135,
+      oculus: { x: 160, y: 60, dx: 0, dy: 1 },
+      spawn: { x: 112, y: 410 },
+      platforms: [
+        { x: 68,  y: 448, w: 764, h: 16, main: true },
+        { x: 100, y: 248, w: 170, h: 14 },
+        { x: 380, y: 248, w: 140, h: 14 },
+        { x: 635, y: 248, w: 160, h: 14 },
+      ],
+      ladders: [
+        { x: 120, y1: 248, y2: 448 },
+        { x: 764, y1: 248, y2: 448 },
+      ],
+      pillars: [
+        { x: 58,  y: 44, w: 18, h: 420 },
+        { x: 824, y: 44, w: 18, h: 420 },
+      ],
+      mirrors: [
+        // Oculus(160,60)->M0(160,192) reflects right through Lapis(265,192) -> f0(lapis) -> Splitter M1(450,192)
+        { id: 'm0', x: 160, y: 192, kind: 'mirror',   halfLen: 30, angle: deg(12),  hintAngle: deg(45),  veiled: false },
+        // Splitter M1(450,192): transmits right (Lapis) through Ochre(590,192) = Verdigris; reflects down (Lapis) through Cinnabar(450,284) = Tyrian
+        { id: 'm1', x: 450, y: 192, kind: 'splitter', halfLen: 32, angle: deg(15),  hintAngle: deg(45),  veiled: false },
+        // M2(725,192) veiled: reflects Verdigris down to f1(725,374)
+        { id: 'm2', x: 725, y: 192, kind: 'mirror',   halfLen: 30, angle: deg(88),  hintAngle: deg(45),  veiled: true },
+        // M3(450,374): reflects Tyrian left to f2(215,374)
+        { id: 'm3', x: 450, y: 374, kind: 'mirror',   halfLen: 30, angle: deg(10),  hintAngle: deg(135), veiled: false },
+      ],
+      glasses: [
+        { id: 'g0', x: 268, y: 192, r: 22, color: PIGMENT.LAPIS },
+        { id: 'g1', x: 590, y: 192, r: 22, color: PIGMENT.OCHRE },
+        { id: 'g2', x: 450, y: 284, r: 22, color: PIGMENT.CINNABAR },
+      ],
+      frescoes: [
+        { id: 'f0', x: 360, y: 192, r: 25, color: PIGMENT.LAPIS,     icon: 'astrolabe' },
+        { id: 'f1', x: 725, y: 374, r: 28, color: PIGMENT.VERDIGRIS, icon: 'laurel' },
+        { id: 'f2', x: 215, y: 374, r: 28, color: PIGMENT.TYRIAN,    icon: 'rose' },
+      ],
+      sensors: [],
+      shutters: [],
+      crates: [],
+      goldLeaves: [
+        { x: 205, y: 216 },
+        { x: 450, y: 216 },
+        { x: 678, y: 216 },
+        { x: 764, y: 332 },
+      ],
+    },
+
+    {
+      id: 5,
+      name: 'V · Architect’s Shutter',
+      subtitle: 'Light the brass sundial sensor to lift the timber gate',
+      timeLimit: 145,
+      oculus: { x: 450, y: 60, dx: 0, dy: 1 },
+      spawn: { x: 112, y: 410 },
+      platforms: [
+        { x: 68,  y: 448, w: 764, h: 16, main: true },
+        { x: 120, y: 232, w: 185, h: 14 },
+        { x: 580, y: 248, w: 200, h: 14 },
+        { x: 365, y: 338, w: 170, h: 14 },
+      ],
+      ladders: [
+        { x: 274, y1: 232, y2: 448 },
+        { x: 608, y1: 248, y2: 448 },
+      ],
+      pillars: [
+        { x: 58,  y: 44, w: 18, h: 420 },
+        { x: 824, y: 44, w: 18, h: 420 },
+      ],
+      mirrors: [
+        // Splitter M0(450,180): transmits down through Cinnabar(450,276)->M2(450,372); reflects left -> f0(lyre) -> M1(190,180)
+        { id: 'm0', x: 450, y: 180, kind: 'splitter', halfLen: 32, angle: deg(15),  hintAngle: deg(135), veiled: false },
+        // M1(190,180) veiled: reflects left ray down into Sensor s0(190,368)
+        { id: 'm1', x: 190, y: 180, kind: 'mirror',   halfLen: 30, angle: deg(10),  hintAngle: deg(135), veiled: true },
+        // M2(450,372): reflects down ray right through open shutter(606,372) -> f1(735,372)
+        { id: 'm2', x: 450, y: 372, kind: 'mirror',   halfLen: 30, angle: deg(14),  hintAngle: deg(45),  veiled: false },
+      ],
+      glasses: [
+        { id: 'g0', x: 450, y: 276, r: 23, color: PIGMENT.CINNABAR },
+      ],
+      frescoes: [
+        { id: 'f0', x: 318, y: 180, r: 25, color: PIGMENT.SUN,      icon: 'lyre' },
+        { id: 'f1', x: 735, y: 372, r: 28, color: PIGMENT.CINNABAR, icon: 'astrolabe' },
+      ],
+      sensors: [
+        { id: 's0', x: 190, y: 368, r: 24, targetShutter: 'sh0' },
+      ],
+      shutters: [
+        { id: 'sh0', x: 598, y: 324, w: 18, h: 112, openOffset: 108 },
+      ],
+      crates: [
+        // Gentle swaying pulley crate sweeping cleanly across right opening
+        { pivotX: 668, pivotY: 270, ropeLen: 102, w: 34, h: 30, amp: 0.72, speed: 1.35, phase: 0.4 },
+      ],
+      goldLeaves: [
+        { x: 225, y: 198 },
+        { x: 450, y: 308 },
+        { x: 678, y: 214 },
+        { x: 608, y: 332 },
+      ],
+    },
+
+    {
+      id: 6,
+      name: 'VI · Grand Duomo Finale',
+      subtitle: 'Illuminate all four vaulted frescoes before twilight falls',
+      timeLimit: 180,
+      oculus: { x: 450, y: 58, dx: 0, dy: 1 },
+      spawn: { x: 104, y: 410 },
+      platforms: [
+        { x: 68,  y: 448, w: 764, h: 16, main: true },
+        { x: 645, y: 220, w: 170, h: 14 },
+        { x: 94,  y: 342, w: 155, h: 14 },
+        { x: 350, y: 342, w: 195, h: 14 },
+      ],
+      ladders: [
+        { x: 794, y1: 220, y2: 448 },
+        { x: 108, y1: 342, y2: 448 },
+      ],
+      pillars: [
+        { x: 58,  y: 44, w: 18, h: 420 },
+        { x: 824, y: 44, w: 18, h: 420 },
+      ],
+      mirrors: [
+        // Splitter M0(450,164): transmits down through f0(sun, 450,226) -> Splitter M1(450,296)
+        //                      reflects right through Ochre(590,164) -> M2(764,164)
+        { id: 'm0', x: 450, y: 164, kind: 'splitter', halfLen: 32, angle: deg(10),  hintAngle: deg(45),  veiled: false },
+        // Splitter M1(450,296): transmits down -> M3(450,398); reflects left through Lapis(330,296) -> f2(226,296) -> M4(150,296)
+        { id: 'm1', x: 450, y: 296, kind: 'splitter', halfLen: 32, angle: deg(102), hintAngle: deg(135), veiled: false },
+        // Veiled M2(764,164): reflects Ochre down through Lapis(764,230) = Verdigris -> f3(764,300)
+        { id: 'm2', x: 764, y: 164, kind: 'mirror',   halfLen: 30, angle: deg(92),  hintAngle: deg(45),  veiled: true },
+        // M3(450,398): reflects Sun right through Cinnabar(538,398) -> open shutter(612,398) -> f1(690,398)
+        { id: 'm3', x: 450, y: 398, kind: 'mirror',   halfLen: 28, angle: deg(12),  hintAngle: deg(45),  veiled: false },
+        // M4(150,296): reflects Lapis down -> Sensor s0(150,398)
+        { id: 'm4', x: 150, y: 296, kind: 'mirror',   halfLen: 28, angle: deg(8),   hintAngle: deg(135), veiled: false },
+      ],
+      glasses: [
+        { id: 'g0', x: 590, y: 164, r: 22, color: PIGMENT.OCHRE },
+        { id: 'g1', x: 764, y: 230, r: 21, color: PIGMENT.LAPIS },
+        { id: 'g2', x: 330, y: 296, r: 22, color: PIGMENT.LAPIS },
+        { id: 'g3', x: 538, y: 398, r: 22, color: PIGMENT.CINNABAR },
+      ],
+      frescoes: [
+        { id: 'f0', x: 450, y: 228, r: 24, color: PIGMENT.SUN,       icon: 'sun' },
+        { id: 'f1', x: 690, y: 398, r: 26, color: PIGMENT.CINNABAR,  icon: 'chalice' },
+        { id: 'f2', x: 226, y: 296, r: 25, color: PIGMENT.LAPIS,     icon: 'dove' },
+        { id: 'f3', x: 764, y: 300, r: 25, color: PIGMENT.VERDIGRIS, icon: 'laurel' },
+      ],
+      sensors: [
+        { id: 's0', x: 150, y: 398, r: 22, targetShutter: 'sh0' },
+      ],
+      shutters: [
+        { id: 'sh0', x: 604, y: 344, w: 18, h: 102, openOffset: 98 },
+      ],
+      crates: [
+        { pivotX: 278, pivotY: 204, ropeLen: 92, w: 30, h: 28, amp: 0.76, speed: 1.4, phase: 0.2 },
+      ],
+      goldLeaves: [
+        { x: 195, y: 308 },
+        { x: 450, y: 312 },
+        { x: 706, y: 186 },
+        { x: 794, y: 326 },
+        { x: 578, y: 368 },
+      ],
+    },
+  ];
+
+  /* ------------------------------------------------------------------------
+     7. OpticsEngine — Iterative Multi-Bounce Raytracer
+     ------------------------------------------------------------------------ */
+  class OpticsEngine {
+    /**
+     * Traces all beams from the oculus through mirrors, splitters, pigment glasses,
+     * fresco medallions, sensors, shutters, crates, and outer stone pillars.
+     * Returns { segments, hits, hitFrescoIds, hitSensorIds, hitGlassIds }.
+     */
+    trace(levelState) {
+      const segments = [];
+      const hits = [];
+      const hitFrescoIds = new Map(); // fresco.id -> set of incoming colors
+      const hitSensorIds = new Set();
+      const hitGlassIds = new Set();
+
+      const oculus = levelState.oculus;
+      const startDir = MathUtils.norm(oculus.dx, oculus.dy);
+      const queue = [
+        {
+          ox: oculus.x,
+          oy: oculus.y,
+          dx: startDir.x,
+          dy: startDir.y,
+          color: PIGMENT.SUN,
+          depth: 0,
+          ignoreId: null,
+        },
+      ];
+
+      let raysProcessed = 0;
+
+      while (queue.length > 0 && raysProcessed < CONFIG.MAX_RAYS) {
+        const ray = queue.shift();
+        raysProcessed++;
+        if (ray.depth > CONFIG.MAX_BOUNCES) continue;
+
+        let closest = null;
+
+        // 1. World bounds
+        const bounds = [
+          [0, CONFIG.HUD_HEIGHT, CONFIG.WIDTH, CONFIG.HUD_HEIGHT],
+          [0, CONFIG.HEIGHT, CONFIG.WIDTH, CONFIG.HEIGHT],
+          [0, CONFIG.HUD_HEIGHT, 0, CONFIG.HEIGHT],
+          [CONFIG.WIDTH, CONFIG.HUD_HEIGHT, CONFIG.WIDTH, CONFIG.HEIGHT],
+        ];
+        for (let i = 0; i < bounds.length; i++) {
+          const b = bounds[i];
+          const res = MathUtils.raySegment(ray.ox, ray.oy, ray.dx, ray.dy, b[0], b[1], b[2], b[3]);
+          if (res && (!closest || res.t < closest.t)) {
+            closest = { t: res.t, x: res.x, y: res.y, type: 'wall', obj: null };
+          }
+        }
+
+        // 2. Stone pillars
+        for (let i = 0; i < levelState.pillars.length; i++) {
+          const p = levelState.pillars[i];
+          const res = MathUtils.rayRect(ray.ox, ray.oy, ray.dx, ray.dy, p.x, p.y, p.w, p.h);
+          if (res && (!closest || res.t < closest.t)) {
+            closest = { t: res.t, x: res.x, y: res.y, type: 'pillar', obj: p };
+          }
+        }
+
+        // 3. Shutters (sliding vertically upward when open)
+        for (let i = 0; i < levelState.shutters.length; i++) {
+          const s = levelState.shutters[i];
+          const currentY = s.y - s.openAmount * s.openOffset;
+          const res = MathUtils.rayRect(ray.ox, ray.oy, ray.dx, ray.dy, s.x, currentY, s.w, s.h);
+          if (res && (!closest || res.t < closest.t)) {
+            closest = { t: res.t, x: res.x, y: res.y, type: 'shutter', obj: s };
+          }
+        }
+
+        // 4. Swinging pulley crates
+        for (let i = 0; i < levelState.crates.length; i++) {
+          const c = levelState.crates[i];
+          const res = MathUtils.rayRect(
+            ray.ox,
+            ray.oy,
+            ray.dx,
+            ray.dy,
+            c.cx - c.w * 0.5,
+            c.cy - c.h * 0.5,
+            c.w,
+            c.h
+          );
+          if (res && (!closest || res.t < closest.t)) {
+            closest = { t: res.t, x: res.x, y: res.y, type: 'crate', obj: c };
+          }
+        }
+
+        // 5. Mirrors & Half-Silvered Splitters
+        for (let i = 0; i < levelState.mirrors.length; i++) {
+          const m = levelState.mirrors[i];
+          if (ray.ignoreId === m.id) continue;
+          const hx = Math.cos(m.angle) * m.halfLen;
+          const hy = Math.sin(m.angle) * m.halfLen;
+          const res = MathUtils.raySegment(
+            ray.ox,
+            ray.oy,
+            ray.dx,
+            ray.dy,
+            m.x - hx,
+            m.y - hy,
+            m.x + hx,
+            m.y + hy
+          );
+          if (res && (!closest || res.t < closest.t)) {
+            closest = { t: res.t, x: res.x, y: res.y, type: 'mirror', obj: m };
+          }
+        }
+
+        // 6. Sun-dial Sensors (solid receptor discs)
+        for (let i = 0; i < levelState.sensors.length; i++) {
+          const sn = levelState.sensors[i];
+          const res = MathUtils.rayCircle(ray.ox, ray.oy, ray.dx, ray.dy, sn.x, sn.y, sn.r);
+          if (res && (!closest || res.t < closest.t)) {
+            closest = { t: res.t, x: res.x, y: res.y, type: 'sensor', obj: sn };
+          }
+        }
+
+        // 7. Pigment Glass Filters (transparent dyeing lenses)
+        for (let i = 0; i < levelState.glasses.length; i++) {
+          const g = levelState.glasses[i];
+          if (ray.ignoreId === g.id) continue;
+          const res = MathUtils.rayCircle(ray.ox, ray.oy, ray.dx, ray.dy, g.x, g.y, g.r * 0.92);
+          if (res && (!closest || res.t < closest.t)) {
+            closest = { t: res.t, x: res.x, y: res.y, type: 'glass', obj: g, centerDist: Math.hypot(g.x - ray.ox, g.y - ray.oy) };
+          }
+        }
+
+        if (!closest) {
+          segments.push({
+            x1: ray.ox,
+            y1: ray.oy,
+            x2: ray.ox + ray.dx * CONFIG.RAY_MAX_DIST,
+            y2: ray.oy + ray.dy * CONFIG.RAY_MAX_DIST,
+            color: ray.color,
+            depth: ray.depth,
+          });
+          continue;
+        }
+
+        // End of this segment
+        let endX = closest.x;
+        let endY = closest.y;
+        let endT = closest.t;
+
+        // If hitting a glass filter, draw cleanly to its center
+        if (closest.type === 'glass') {
+          const g = closest.obj;
+          const proj = (g.x - ray.ox) * ray.dx + (g.y - ray.oy) * ray.dy;
+          if (proj > 0.5) {
+            endX = ray.ox + ray.dx * proj;
+            endY = ray.oy + ray.dy * proj;
+            endT = proj;
+          }
+        }
+
+        // Check transparent Fresco Medallion intersections along this segment
+        for (let i = 0; i < levelState.frescoes.length; i++) {
+          const f = levelState.frescoes[i];
+          const res = MathUtils.rayCircle(ray.ox, ray.oy, ray.dx, ray.dy, f.x, f.y, f.r + 3);
+          if (res && res.t <= endT + 4) {
+            let colors = hitFrescoIds.get(f.id);
+            if (!colors) {
+              colors = new Set();
+              hitFrescoIds.set(f.id, colors);
+            }
+            colors.add(ray.color);
+          } else {
+            // Also check if ray starts inside medallion
+            const dStart = Math.hypot(f.x - ray.ox, f.y - ray.oy);
+            if (dStart < f.r + 2) {
+              let colors = hitFrescoIds.get(f.id);
+              if (!colors) {
+                colors = new Set();
+                hitFrescoIds.set(f.id, colors);
+              }
+              colors.add(ray.color);
+            }
+          }
+        }
+
+        segments.push({
+          x1: ray.ox,
+          y1: ray.oy,
+          x2: endX,
+          y2: endY,
+          color: ray.color,
+          depth: ray.depth,
+        });
+
+        hits.push({ x: endX, y: endY, color: ray.color, type: closest.type });
+
+        // Handle optical response
+        if (closest.type === 'mirror') {
+          const m = closest.obj;
+          if (m.veiled) {
+            // Chalk dust cloth absorbs the beam until polished
+            continue;
+          }
+          const refl = MathUtils.reflectRay(ray.dx, ray.dy, m.angle);
+          queue.push({
+            ox: endX + refl.dx * 1.2,
+            oy: endY + refl.dy * 1.2,
+            dx: refl.dx,
+            dy: refl.dy,
+            color: ray.color,
+            depth: ray.depth + 1,
+            ignoreId: m.id,
+          });
+          if (m.kind === 'splitter') {
+            queue.push({
+              ox: endX + ray.dx * 1.4,
+              oy: endY + ray.dy * 1.4,
+              dx: ray.dx,
+              dy: ray.dy,
+              color: ray.color,
+              depth: ray.depth + 1,
+              ignoreId: m.id,
+            });
+          }
+        } else if (closest.type === 'glass') {
+          const g = closest.obj;
+          hitGlassIds.add(g.id);
+          const mixed = PigmentSystem.mix(ray.color, g.color);
+          queue.push({
+            ox: endX + ray.dx * 1.6,
+            oy: endY + ray.dy * 1.6,
+            dx: ray.dx,
+            dy: ray.dy,
+            color: mixed,
+            depth: ray.depth + 1,
+            ignoreId: g.id,
+          });
+        } else if (closest.type === 'sensor') {
+          hitSensorIds.add(closest.obj.id);
+        }
+      }
+
+      return { segments, hits, hitFrescoIds, hitSensorIds, hitGlassIds };
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     8. Player — Apprentice Artisan on the Timber Scaffolding
+     ------------------------------------------------------------------------ */
+  class Player {
+    constructor(x, y) {
+      this.x = x;
+      this.y = y;
+      this.vx = 0;
+      this.vy = 0;
+      this.w = CONFIG.PLAYER_W;
+      this.h = CONFIG.PLAYER_H;
+      this.facing = 1;
+      this.grounded = false;
+      this.onLadder = false;
+      this.coyote = 0;
+      this.jumpBuffer = 0;
+      this.animTime = 0;
+      this.stepAccum = 0;
+      this.polishAnim = 0;
+      this.scarf = [];
+      for (let i = 0; i < 6; i++) {
+        this.scarf.push({ x: x - i * 4, y: y + 10 });
+      }
+    }
+
+    reset(x, y) {
+      this.x = x;
+      this.y = y;
+      this.vx = 0;
+      this.vy = 0;
+      this.facing = 1;
+      this.grounded = false;
+      this.onLadder = false;
+      this.coyote = 0;
+      this.jumpBuffer = 0;
+      this.polishAnim = 0;
+      this.scarf = [];
+      for (let i = 0; i < 6; i++) {
+        this.scarf.push({ x: x - i * 4, y: y + 10 });
+      }
+    }
+
+    get centerX() {
+      return this.x + this.w * 0.5;
+    }
+
+    get centerY() {
+      return this.y + this.h * 0.5;
+    }
+
+    update(dt, input, level, audio, particles) {
+      const moveLeft = input.isDown('ArrowLeft', 'KeyA');
+      const moveRight = input.isDown('ArrowRight', 'KeyD');
+      const moveUp = input.isDown('ArrowUp', 'KeyW');
+      const moveDown = input.isDown('ArrowDown', 'KeyS');
+
+      const axisX = (moveRight ? 1 : 0) - (moveLeft ? 1 : 0);
+      const axisY = (moveDown ? 1 : 0) - (moveUp ? 1 : 0);
+
+      if (axisX !== 0) this.facing = axisX;
+
+      if (input.consumeJump()) {
+        this.jumpBuffer = CONFIG.JUMP_BUFFER;
+      } else {
+        this.jumpBuffer = Math.max(0, this.jumpBuffer - dt);
+      }
+
+      // Check ladder proximity
+      let nearLadder = null;
+      const cx = this.centerX;
+      const feetY = this.y + this.h;
+      for (let i = 0; i < level.ladders.length; i++) {
+        const lad = level.ladders[i];
+        if (Math.abs(cx - lad.x) < 20 && feetY >= lad.y1 - 6 && this.y <= lad.y2 + 6) {
+          nearLadder = lad;
+          break;
+        }
+      }
+
+      if (nearLadder && (moveUp || moveDown)) {
+        this.onLadder = true;
+      } else if (!nearLadder) {
+        this.onLadder = false;
+      }
+
+      const prevGrounded = this.grounded;
+
+      if (this.onLadder && nearLadder) {
+        this.vx = axisX * CONFIG.MOVE_SPEED * 0.58;
+        this.vy = axisY * CONFIG.CLIMB_SPEED;
+        if (axisY !== 0) {
+          this.x = MathUtils.lerp(this.x, nearLadder.x - this.w * 0.5, Math.min(1, dt * 8));
+        }
+        if (this.jumpBuffer > 0 && axisX !== 0) {
+          this.onLadder = false;
+          this.vy = -CONFIG.JUMP_SPEED * 0.85;
+          this.jumpBuffer = 0;
+          audio.playJump();
+        }
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+        // Clamp to ladder top/bottom gently
+        if (this.y + this.h < nearLadder.y1) {
+          this.y = nearLadder.y1 - this.h;
+          this.onLadder = false;
+          this.grounded = true;
+        }
+        if (this.y + this.h > nearLadder.y2) {
+          this.y = nearLadder.y2 - this.h;
+          this.onLadder = false;
+          this.grounded = true;
+        }
+      } else {
+        // Standard smooth horizontal motion
+        const targetVx = axisX * CONFIG.MOVE_SPEED;
+        const accel = this.grounded ? 18 : 11;
+        this.vx = MathUtils.lerp(this.vx, targetVx, Math.min(1, dt * accel));
+
+        // Coyote & jump buffering
+        if (this.grounded) {
+          this.coyote = CONFIG.COYOTE_TIME;
+        } else {
+          this.coyote = Math.max(0, this.coyote - dt);
+        }
+
+        if (this.jumpBuffer > 0 && this.coyote > 0) {
+          this.vy = -CONFIG.JUMP_SPEED;
+          this.grounded = false;
+          this.coyote = 0;
+          this.jumpBuffer = 0;
+          audio.playJump();
+          particles.emit(this.centerX, this.y + this.h, 6, {
+            color: '#e8d4b0',
+            speedMin: 20,
+            speedMax: 75,
+            sizeMin: 1.5,
+            sizeMax: 3.2,
+            lifeMin: 0.25,
+            lifeMax: 0.45,
+            angle: -Math.PI / 2,
+            spread: Math.PI * 0.8,
+            gravity: 160,
+          });
+        }
+
+        // Variable jump height cut
+        if (this.vy < -120 && !input.isDown('Space', 'ArrowUp', 'KeyW')) {
+          this.vy += CONFIG.GRAVITY * dt * 1.1;
+        }
+
+        this.vy += CONFIG.GRAVITY * dt;
+        this.vy = Math.min(this.vy, 680);
+
+        const prevBottom = this.y + this.h;
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+
+        // One-way timber scaffold platform collision
+        this.grounded = false;
+        const dropThrough = moveDown && !this.onLadder;
+        if (this.vy >= 0) {
+          for (let i = 0; i < level.platforms.length; i++) {
+            const p = level.platforms[i];
+            if (dropThrough && !p.main) continue;
+            const overlapX = this.x + this.w - 3 > p.x && this.x + 3 < p.x + p.w;
+            if (overlapX && prevBottom <= p.y + 8 && this.y + this.h >= p.y) {
+              this.y = p.y - this.h;
+              if (!prevGrounded && this.vy > 180) {
+                audio.playStep();
+                particles.emit(this.centerX, p.y, 5, {
+                  color: '#dfc79e',
+                  speedMin: 15,
+                  speedMax: 55,
+                  sizeMin: 1.4,
+                  sizeMax: 2.8,
+                  lifeMin: 0.2,
+                  lifeMax: 0.4,
+                  angle: -Math.PI / 2,
+                  spread: Math.PI * 0.9,
+                  gravity: 110,
+                });
+              }
+              this.vy = 0;
+              this.grounded = true;
+              break;
+            }
+          }
+        }
+      }
+
+      // Clamp horizontally between dome pillars
+      const minX = 78;
+      const maxX = 822 - this.w;
+      this.x = MathUtils.clamp(this.x, minX, maxX);
+      if (this.y < CONFIG.HUD_HEIGHT + 4) {
+        this.y = CONFIG.HUD_HEIGHT + 4;
+        this.vy = Math.max(0, this.vy);
+      }
+
+      // Walk cadence
+      if (this.grounded && Math.abs(this.vx) > 25) {
+        this.animTime += dt * Math.abs(this.vx) * 0.06;
+        this.stepAccum += dt * Math.abs(this.vx);
+        if (this.stepAccum > 78) {
+          this.stepAccum = 0;
+          audio.playStep();
+        }
+      } else if (this.onLadder && Math.abs(this.vy) > 15) {
+        this.animTime += dt * 10;
+      } else {
+        this.animTime += dt * 2.2;
+      }
+
+      if (this.polishAnim > 0) this.polishAnim = Math.max(0, this.polishAnim - dt * 2.5);
+
+      // Update flowing terracotta scarf trail
+      const anchorX = this.centerX - this.facing * 4;
+      const anchorY = this.y + 13;
+      this.scarf[0].x = anchorX;
+      this.scarf[0].y = anchorY;
+      for (let i = 1; i < this.scarf.length; i++) {
+        const prev = this.scarf[i - 1];
+        const curr = this.scarf[i];
+        curr.x += (-this.facing * 26 + Math.sin(this.animTime * 2 + i) * 14) * dt;
+        curr.y += 18 * dt;
+        const dx = curr.x - prev.x;
+        const dy = curr.y - prev.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const segLen = 4.6;
+        if (d > segLen) {
+          curr.x = prev.x + (dx / d) * segLen;
+          curr.y = prev.y + (dy / d) * segLen;
+        }
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     9. InputHandler — Mouse/Touch Mirror Aiming + Keyboard Controls
+     ------------------------------------------------------------------------ */
+  class InputHandler {
+    constructor(canvas, game) {
+      this.canvas = canvas;
+      this.game = game;
+      this.keys = new Set();
+      this.jumpQueued = false;
+      this.pointerX = -100;
+      this.pointerY = -100;
+      this.draggingMirror = null;
+      this.dragOffset = 0;
+      this.hoveredMirror = null;
+      this.lastPointerAngle = 0;
+      this.bind();
+    }
+
+    toCanvasCoords(clientX, clientY) {
+      const rect = this.canvas.getBoundingClientRect();
+      const scaleX = CONFIG.WIDTH / rect.width;
+      const scaleY = CONFIG.HEIGHT / rect.height;
+      return {
+        x: (clientX - rect.left) * scaleX,
+        y: (clientY - rect.top) * scaleY,
+      };
+    }
+
+    isDown(...codes) {
+      for (let i = 0; i < codes.length; i++) {
+        if (this.keys.has(codes[i])) return true;
+      }
+      return false;
+    }
+
+    consumeJump() {
+      const j = this.jumpQueued;
+      this.jumpQueued = false;
+      return j;
+    }
+
+    bind() {
+      window.addEventListener('keydown', (e) => {
+        if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+          e.preventDefault();
+        }
+        this.game.audio.unlock();
+        if (!this.keys.has(e.code)) {
+          if (e.code === 'Space') this.jumpQueued = true;
+          this.game.onKeyPress(e.code);
+        }
+        this.keys.add(e.code);
+      });
+
+      window.addEventListener('keyup', (e) => {
+        this.keys.delete(e.code);
+      });
+
+      this.canvas.addEventListener('pointermove', (e) => {
+        const pt = this.toCanvasCoords(e.clientX, e.clientY);
+        this.pointerX = pt.x;
+        this.pointerY = pt.y;
+        this.handlePointerMove(pt.x, pt.y, e.shiftKey);
+      });
+
+      this.canvas.addEventListener('pointerdown', (e) => {
+        this.canvas.focus();
+        this.game.audio.unlock();
+        const pt = this.toCanvasCoords(e.clientX, e.clientY);
+        this.pointerX = pt.x;
+        this.pointerY = pt.y;
+        this.canvas.setPointerCapture(e.pointerId);
+        this.handlePointerDown(pt.x, pt.y);
+      });
+
+      this.canvas.addEventListener('pointerup', (e) => {
+        this.draggingMirror = null;
+        if (this.canvas.hasPointerCapture(e.pointerId)) {
+          this.canvas.releasePointerCapture(e.pointerId);
+        }
+      });
+
+      this.canvas.addEventListener('wheel', (e) => {
+        const pt = this.toCanvasCoords(e.clientX, e.clientY);
+        const mirror = this.game.findMirrorAt(pt.x, pt.y, CONFIG.MIRROR_GRAB_RADIUS + 8);
+        if (mirror && this.game.state === 'playing') {
+          e.preventDefault();
+          const step = e.shiftKey ? deg(0.75) : deg(2.5);
+          const dir = e.deltaY > 0 ? 1 : -1;
+          this.game.rotateMirror(mirror, mirror.angle + dir * step, false);
+        }
+      }, { passive: false });
+    }
+
+    handlePointerDown(x, y) {
+      if (this.game.handleButtonClick(x, y)) return;
+
+      if (this.game.state !== 'playing') return;
+
+      const m = this.game.findMirrorAt(x, y, CONFIG.MIRROR_GRAB_RADIUS);
+      if (m) {
+        this.draggingMirror = m;
+        this.lastPointerAngle = Math.atan2(y - m.y, x - m.x);
+        this.dragOffset = m.angle - this.lastPointerAngle;
+        this.game.audio.playBrassTick(1.1);
+      }
+    }
+
+    handlePointerMove(x, y, shiftKey) {
+      if (this.game.state === 'playing' && this.draggingMirror) {
+        const m = this.draggingMirror;
+        const dist = Math.hypot(x - m.x, y - m.y);
+        if (dist > 8) {
+          const ptrAngle = Math.atan2(y - m.y, x - m.x);
+          let targetAngle = ptrAngle + this.dragOffset;
+          this.game.rotateMirror(m, targetAngle, !shiftKey);
+        }
+        this.canvas.style.cursor = 'grabbing';
+        return;
+      }
+
+      if (this.game.isOverInteractiveButton(x, y)) {
+        this.hoveredMirror = null;
+        this.canvas.style.cursor = 'pointer';
+        return;
+      }
+
+      if (this.game.state === 'playing') {
+        const m = this.game.findMirrorAt(x, y, CONFIG.MIRROR_GRAB_RADIUS);
+        this.hoveredMirror = m;
+        this.canvas.style.cursor = m ? 'grab' : 'default';
+      } else {
+        this.hoveredMirror = null;
+        this.canvas.style.cursor = 'default';
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     10. DomeRenderer — Cached Architecture, Timber Scaffolds & Volumetric Light
+     ------------------------------------------------------------------------ */
+  class DomeRenderer {
+    constructor() {
+      this.bgCanvas = document.createElement('canvas');
+      this.bgCanvas.width = CONFIG.WIDTH;
+      this.bgCanvas.height = CONFIG.HEIGHT;
+      this.buildStaticDomeBackground();
+    }
+
+    /** Pre-renders the lush Renaissance coffered cupola dome onto an offscreen canvas */
+    buildStaticDomeBackground() {
+      const ctx = this.bgCanvas.getContext('2d');
+      const W = CONFIG.WIDTH;
+      const H = CONFIG.HEIGHT;
+
+      // Base warm Renaissance sandstone cupola gradient
+      const bgGrad = ctx.createRadialGradient(W * 0.5, 42, 18, W * 0.5, 290, 620);
+      bgGrad.addColorStop(0.0, '#d8aa6a');
+      bgGrad.addColorStop(0.14, '#9b6b3e');
+      bgGrad.addColorStop(0.38, '#5f3f27');
+      bgGrad.addColorStop(0.72, '#352216');
+      bgGrad.addColorStop(1.0, '#1a110b');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Subtle painted fresco dome shell plaster rings (horizontal ribs)
+      const cx = W * 0.5;
+      const cy = 545;
+      ctx.save();
+      for (let i = 0; i < 6; i++) {
+        const ry = 210 + i * 56;
+        const rx = 310 + i * 98;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, Math.PI, Math.PI * 2);
+        ctx.strokeStyle = i % 2 === 0 ? 'rgba(22, 12, 6, 0.36)' : 'rgba(242, 206, 146, 0.08)';
+        ctx.lineWidth = i % 2 === 0 ? 5 : 2;
+        ctx.stroke();
+      }
+
+      // Vaulted coffered dome ribs converging toward the high oculus
+      const ribCount = 12;
+      for (let i = 0; i <= ribCount; i++) {
+        const t = i / ribCount;
+        const bottomX = 36 + t * (W - 72);
+        const topX = W * 0.5 + (t - 0.5) * 145;
+        const ctrlX = (bottomX + topX) * 0.5 + (t - 0.5) * 185;
+        const ctrlY = 175;
+
+        // Shadow rib side
+        ctx.beginPath();
+        ctx.moveTo(topX, 42);
+        ctx.quadraticCurveTo(ctrlX, ctrlY, bottomX, H);
+        ctx.strokeStyle = 'rgba(20, 11, 6, 0.44)';
+        ctx.lineWidth = 10;
+        ctx.stroke();
+
+        // Warm lit rib stone edge
+        ctx.beginPath();
+        ctx.moveTo(topX + 2, 42);
+        ctx.quadraticCurveTo(ctrlX + 2, ctrlY, bottomX + 2, H);
+        ctx.strokeStyle = 'rgba(218, 174, 114, 0.14)';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+
+      // Delicate inlaid Renaissance fresco border arches along drum wall
+      ctx.strokeStyle = 'rgba(232, 194, 124, 0.12)';
+      ctx.lineWidth = 1.5;
+      for (let i = 0; i < 6; i++) {
+        const ax = 128 + i * 128;
+        ctx.beginPath();
+        ctx.arc(ax, 412, 46, Math.PI, 0);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(ax, 412, 38, Math.PI, 0);
+        ctx.stroke();
+      }
+
+      // Warm parchment dust vignette & aged fresco plaster speckles
+      for (let i = 0; i < 550; i++) {
+        const sx = Math.random() * W;
+        const sy = 44 + Math.random() * (H - 44);
+        const r = 0.6 + Math.random() * 1.8;
+        ctx.fillStyle =
+          Math.random() > 0.5
+            ? `rgba(248, 224, 172, ${0.02 + Math.random() * 0.04})`
+            : `rgba(18, 10, 5, ${0.04 + Math.random() * 0.06})`;
+        ctx.fillRect(sx, sy, r, r);
+      }
+
+      // Faint sanguine compass rose sketched behind the center of the dome (sinopia motif)
+      ctx.save();
+      ctx.translate(cx, 274);
+      ctx.strokeStyle = 'rgba(184, 78, 48, 0.11)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, 124, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 108, 0, Math.PI * 2);
+      ctx.setLineDash([4, 6]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (let i = 0; i < 8; i++) {
+        const a = (i * Math.PI) / 4;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * 44, Math.sin(a) * 44);
+        ctx.lineTo(Math.cos(a) * 124, Math.sin(a) * 124);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Deep ground shadow beneath lower deck
+      const floorGrad = ctx.createLinearGradient(0, 444, 0, H);
+      floorGrad.addColorStop(0, 'rgba(12, 7, 3, 0.25)');
+      floorGrad.addColorStop(0.5, 'rgba(12, 7, 3, 0.85)');
+      floorGrad.addColorStop(1, '#0e0804');
+      ctx.fillStyle = floorGrad;
+      ctx.fillRect(0, 444, W, H - 444);
+
+      // Soft warm corner vignette
+      const vig = ctx.createRadialGradient(W * 0.5, H * 0.45, 250, W * 0.5, H * 0.5, 560);
+      vig.addColorStop(0, 'rgba(0,0,0,0)');
+      vig.addColorStop(1, 'rgba(10, 5, 2, 0.48)');
+      ctx.fillStyle = vig;
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
+
+    render(ctx, game) {
+      const { time, levelState, opticsResult, player, particles, input, state } = game;
+
+      // 1. Static dome masonry & coffered vault
+      ctx.drawImage(this.bgCanvas, 0, 0);
+
+      // 2. Twilight tinting as daylight sundial runs low
+      if (state === 'playing' || state === 'levelComplete' || state === 'timeout') {
+        const ratio = levelState.timeLeft / levelState.timeLimit;
+        if (ratio < 0.4) {
+          const dusk = (0.4 - ratio) / 0.4;
+          ctx.fillStyle = `rgba(34, 18, 42, ${dusk * 0.28})`;
+          ctx.fillRect(0, CONFIG.HUD_HEIGHT, CONFIG.WIDTH, CONFIG.HEIGHT - CONFIG.HUD_HEIGHT);
+        }
+      }
+
+      // 3. Soft volumetric god-ray cone from the cupola oculus
+      this.drawOculusGodRays(ctx, levelState.oculus, time);
+
+      // 4. Timber scaffold cross-braces & support posts (background layer)
+      this.drawScaffoldSupports(ctx, levelState);
+
+      // 5. Copper sensor conduits inlaid into the stone
+      this.drawConduits(ctx, levelState, opticsResult);
+
+      // 6. Rope ladders
+      this.drawLadders(ctx, levelState.ladders);
+
+      // 7. Timber scaffold walking planks & main deck
+      this.drawPlatforms(ctx, levelState.platforms);
+
+      // 8. Outer stone dome pillars & sliding shutters
+      this.drawPillars(ctx, levelState.pillars);
+      this.drawShutters(ctx, levelState.shutters);
+
+      // 9. Ambient floating dust motes (behind rays)
+      this.drawDustMotes(ctx, particles.motes, time);
+
+      // 10. Gold leaf collectibles
+      this.drawGoldLeaves(ctx, levelState.goldLeaves, time);
+
+      // 11. Fresco medallions (sinopia chalk → glowing Renaissance paint)
+      this.drawFrescoes(ctx, levelState.frescoes, opticsResult, time);
+
+      // 12. Sun-dial sensors
+      this.drawSensors(ctx, levelState.sensors, opticsResult, time);
+
+      // 13. Swinging pulley crates
+      this.drawCrates(ctx, levelState.crates);
+
+      // 14. Hint chalk sinopia guide rays (when toggled)
+      if (game.hintTimer > 0) {
+        this.drawHintGuides(ctx, levelState, game.hintTimer, time);
+      }
+
+      // 15. Volumetric light beams (additive glow)
+      this.drawLightBeams(ctx, opticsResult, time);
+
+      // 16. Pigment glass filters (stained glass lenses)
+      this.drawGlasses(ctx, levelState.glasses, opticsResult, time);
+
+      // 17. Oculus brass sun-aperture at top of dome
+      this.drawOculusAperture(ctx, levelState.oculus, time);
+
+      // 18. Apprentice Artisan (player character)
+      this.drawPlayer(ctx, player, levelState, time);
+
+      // 19. Brass catoptric mirrors & half-silvered splitters
+      this.drawMirrors(ctx, levelState.mirrors, input, player, game.hintTimer > 0, time);
+
+      // 20. Active burst particles
+      this.drawParticles(ctx, particles.particles);
+
+      // 21. In-canvas diegetic HUD bar
+      this.drawHUD(ctx, game);
+
+      // 22. Overlay screens (title, levelComplete, timeout, victory)
+      if (state === 'title') {
+        this.drawTitleOverlay(ctx, game);
+      } else if (state === 'levelComplete') {
+        this.drawLevelCompleteOverlay(ctx, game);
+      } else if (state === 'timeout') {
+        this.drawTimeoutOverlay(ctx, game);
+      } else if (state === 'victory') {
+        this.drawVictoryOverlay(ctx, game);
+      }
+    }
+
+    drawOculusGodRays(ctx, oculus, time) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const sway = Math.sin(time * 0.35) * 14;
+      const g = ctx.createRadialGradient(oculus.x, oculus.y, 6, oculus.x + sway, oculus.y + 180, 260);
+      g.addColorStop(0, 'rgba(255, 232, 166, 0.24)');
+      g.addColorStop(0.45, 'rgba(245, 198, 108, 0.09)');
+      g.addColorStop(1, 'rgba(245, 198, 108, 0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.moveTo(oculus.x - 42, oculus.y - 12);
+      ctx.lineTo(oculus.x + 42, oculus.y - 12);
+      ctx.lineTo(oculus.x + 175 + sway, 460);
+      ctx.lineTo(oculus.x - 175 + sway, 460);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    drawOculusAperture(ctx, oculus, time) {
+      ctx.save();
+      ctx.translate(oculus.x, oculus.y);
+
+      // Sunburst glow
+      const pulse = 1 + Math.sin(time * 2.4) * 0.08;
+      const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, 40 * pulse);
+      glow.addColorStop(0, 'rgba(255, 252, 224, 0.95)');
+      glow.addColorStop(0.35, 'rgba(255, 214, 106, 0.55)');
+      glow.addColorStop(1, 'rgba(255, 190, 60, 0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(0, 0, 40 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Ornate brass semi-dome frame
+      ctx.fillStyle = PALETTE.brassDark;
+      ctx.strokeStyle = PALETTE.brassBright;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, -4, 24, 0, Math.PI);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Glowing lens aperture
+      ctx.fillStyle = '#fff9df';
+      ctx.beginPath();
+      ctx.ellipse(0, 2, 13, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    drawScaffoldSupports(ctx, level) {
+      ctx.save();
+      for (let i = 0; i < level.platforms.length; i++) {
+        const p = level.platforms[i];
+        if (p.main) continue;
+
+        const leftPost = p.x + 12;
+        const rightPost = p.x + p.w - 12;
+        const bottomY = 450;
+
+        // Vertical timber legs down to main deck
+        ctx.fillStyle = '#3b2413';
+        ctx.fillRect(leftPost - 4, p.y + p.h - 2, 8, bottomY - (p.y + p.h - 2));
+        ctx.fillRect(rightPost - 4, p.y + p.h - 2, 8, bottomY - (p.y + p.h - 2));
+
+        // Edge highlights
+        ctx.fillStyle = 'rgba(198, 146, 92, 0.25)';
+        ctx.fillRect(leftPost - 4, p.y + p.h - 2, 2, bottomY - (p.y + p.h - 2));
+        ctx.fillRect(rightPost - 4, p.y + p.h - 2, 2, bottomY - (p.y + p.h - 2));
+
+        // Diagonal wooden X-bracing under catwalk
+        ctx.strokeStyle = 'rgba(92, 56, 30, 0.65)';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(leftPost, p.y + p.h);
+        ctx.lineTo(rightPost, Math.min(bottomY, p.y + 88));
+        ctx.moveTo(rightPost, p.y + p.h);
+        ctx.lineTo(leftPost, Math.min(bottomY, p.y + 88));
+        ctx.stroke();
+
+        // Subtle waist-high timber guardrail behind platform
+        const railY = p.y - 24;
+        ctx.strokeStyle = 'rgba(120, 76, 40, 0.45)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(p.x + 4, railY);
+        ctx.lineTo(p.x + p.w - 4, railY);
+        ctx.stroke();
+        for (let rx = p.x + 12; rx <= p.x + p.w - 10; rx += 62) {
+          ctx.beginPath();
+          ctx.moveTo(rx, p.y);
+          ctx.lineTo(rx, railY - 3);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    drawPlatforms(ctx, platforms) {
+      ctx.save();
+      for (let i = 0; i < platforms.length; i++) {
+        const p = platforms[i];
+        // Plank body gradient
+        const g = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
+        g.addColorStop(0, PALETTE.woodHighlight);
+        g.addColorStop(0.22, PALETTE.woodLight);
+        g.addColorStop(0.68, PALETTE.woodMid);
+        g.addColorStop(1, PALETTE.woodDark);
+        ctx.fillStyle = g;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+
+        // Wood plank grain lines & seams
+        ctx.strokeStyle = 'rgba(32, 18, 8, 0.52)';
+        ctx.lineWidth = 1;
+        for (let x = p.x + 56; x < p.x + p.w - 12; x += 56) {
+          ctx.beginPath();
+          ctx.moveTo(x, p.y + 1);
+          ctx.lineTo(x, p.y + p.h - 1);
+          ctx.stroke();
+        }
+
+        // Top sunlit bevel
+        ctx.fillStyle = 'rgba(255, 228, 174, 0.36)';
+        ctx.fillRect(p.x, p.y, p.w, 2);
+
+        // Dark outer outline
+        ctx.strokeStyle = '#24140a';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(p.x, p.y, p.w, p.h);
+
+        // Wrought iron bolt heads
+        ctx.fillStyle = PALETTE.iron;
+        for (let bx = p.x + 12; bx < p.x + p.w - 8; bx += 56) {
+          ctx.beginPath();
+          ctx.arc(bx, p.y + p.h * 0.5, 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    drawLadders(ctx, ladders) {
+      ctx.save();
+      for (let i = 0; i < ladders.length; i++) {
+        const l = ladders[i];
+        const half = 11;
+        // Side hemp ropes
+        ctx.strokeStyle = PALETTE.rope;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(l.x - half, l.y1 - 4);
+        ctx.lineTo(l.x - half, l.y2);
+        ctx.moveTo(l.x + half, l.y1 - 4);
+        ctx.lineTo(l.x + half, l.y2);
+        ctx.stroke();
+
+        // Dark shadow edge on ropes
+        ctx.strokeStyle = 'rgba(40, 24, 12, 0.45)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(l.x - half + 1.5, l.y1 - 4);
+        ctx.lineTo(l.x - half + 1.5, l.y2);
+        ctx.moveTo(l.x + half + 1.5, l.y1 - 4);
+        ctx.lineTo(l.x + half + 1.5, l.y2);
+        ctx.stroke();
+
+        // Wooden rungs
+        for (let ry = l.y1 + 14; ry < l.y2 - 8; ry += 20) {
+          ctx.fillStyle = PALETTE.woodLight;
+          ctx.fillRect(l.x - half - 2, ry - 2, half * 2 + 4, 4.5);
+          ctx.fillStyle = '#2c180b';
+          ctx.fillRect(l.x - half - 2, ry + 1.5, half * 2 + 4, 1.5);
+        }
+      }
+      ctx.restore();
+    }
+
+    drawPillars(ctx, pillars) {
+      ctx.save();
+      for (let i = 0; i < pillars.length; i++) {
+        const p = pillars[i];
+        const g = ctx.createLinearGradient(p.x, 0, p.x + p.w, 0);
+        g.addColorStop(0, '#2a1b12');
+        g.addColorStop(0.35, '#593c28');
+        g.addColorStop(0.7, '#3c2719');
+        g.addColorStop(1, '#1d120b');
+        ctx.fillStyle = g;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+
+        // Masonry joints
+        ctx.strokeStyle = 'rgba(18, 10, 5, 0.5)';
+        ctx.lineWidth = 1;
+        for (let y = p.y + 32; y < p.y + p.h; y += 32) {
+          ctx.beginPath();
+          ctx.moveTo(p.x, y);
+          ctx.lineTo(p.x + p.w, y);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    drawConduits(ctx, level, optics) {
+      if (!level.sensors.length) return;
+      ctx.save();
+      for (let i = 0; i < level.sensors.length; i++) {
+        const s = level.sensors[i];
+        const sh = level.shutters.find((x) => x.id === s.targetShutter);
+        if (!sh) continue;
+        const active = optics.hitSensorIds.has(s.id);
+        ctx.strokeStyle = active ? '#ffe280' : 'rgba(186, 106, 62, 0.45)';
+        ctx.lineWidth = active ? 3.5 : 2.5;
+        ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.moveTo(s.x, s.y + s.r * 0.5);
+        ctx.lineTo(s.x, 456);
+        ctx.lineTo(sh.x + sh.w * 0.5, 456);
+        ctx.lineTo(sh.x + sh.w * 0.5, sh.y + sh.h - sh.openAmount * sh.openOffset);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.restore();
+    }
+
+    drawShutters(ctx, shutters) {
+      ctx.save();
+      for (let i = 0; i < shutters.length; i++) {
+        const s = shutters[i];
+        const cy = s.y - s.openAmount * s.openOffset;
+
+        // Guide tracks
+        ctx.fillStyle = 'rgba(20, 12, 8, 0.55)';
+        ctx.fillRect(s.x - 2, s.y - s.openOffset, 3, s.h + s.openOffset);
+        ctx.fillRect(s.x + s.w - 1, s.y - s.openOffset, 3, s.h + s.openOffset);
+
+        // Shutter slab
+        const g = ctx.createLinearGradient(s.x, cy, s.x + s.w, cy);
+        g.addColorStop(0, '#4f2f17');
+        g.addColorStop(0.5, '#8a5730');
+        g.addColorStop(1, '#3b2110');
+        ctx.fillStyle = g;
+        ctx.fillRect(s.x, cy, s.w, s.h);
+        ctx.strokeStyle = PALETTE.brassMid;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(s.x, cy, s.w, s.h);
+
+        // Brass chevron straps
+        ctx.strokeStyle = 'rgba(236, 208, 132, 0.48)';
+        ctx.lineWidth = 1.5;
+        for (let y = cy + 18; y < cy + s.h - 10; y += 24) {
+          ctx.beginPath();
+          ctx.moveTo(s.x + 2, y);
+          ctx.lineTo(s.x + s.w - 2, y);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
+
+    drawCrates(ctx, crates) {
+      ctx.save();
+      for (let i = 0; i < crates.length; i++) {
+        const c = crates[i];
+        // Brass pulley wheel at pivot
+        ctx.fillStyle = PALETTE.brassDark;
+        ctx.strokeStyle = PALETTE.brassBright;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(c.pivotX, c.pivotY, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Rope line
+        ctx.strokeStyle = PALETTE.rope;
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(c.pivotX, c.pivotY);
+        ctx.lineTo(c.cx, c.cy - c.h * 0.5);
+        ctx.stroke();
+
+        // Crate box
+        const x = c.cx - c.w * 0.5;
+        const y = c.cy - c.h * 0.5;
+        ctx.fillStyle = PALETTE.woodMid;
+        ctx.fillRect(x, y, c.w, c.h);
+        ctx.strokeStyle = PALETTE.woodDark;
+        ctx.lineWidth = 2.5;
+        ctx.strokeRect(x, y, c.w, c.h);
+
+        // Diagonal cross-slat
+        ctx.beginPath();
+        ctx.moveTo(x + 2, y + 2);
+        ctx.lineTo(x + c.w - 2, y + c.h - 2);
+        ctx.moveTo(x + c.w - 2, y + 2);
+        ctx.lineTo(x + 2, y + c.h - 2);
+        ctx.stroke();
+
+        // Iron corner straps
+        ctx.fillStyle = PALETTE.brassMid;
+        ctx.fillRect(x - 1, y - 1, 6, 4);
+        ctx.fillRect(x + c.w - 5, y - 1, 6, 4);
+      }
+      ctx.restore();
+    }
+
+    drawSensors(ctx, sensors, optics, time) {
+      ctx.save();
+      for (let i = 0; i < sensors.length; i++) {
+        const s = sensors[i];
+        const lit = optics.hitSensorIds.has(s.id);
+        ctx.save();
+        ctx.translate(s.x, s.y);
+
+        if (lit) {
+          const g = ctx.createRadialGradient(0, 0, 4, 0, 0, s.r * 1.9);
+          g.addColorStop(0, 'rgba(255, 232, 130, 0.72)');
+          g.addColorStop(1, 'rgba(255, 200, 60, 0)');
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(0, 0, s.r * 1.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // Brass sundial housing
+        ctx.fillStyle = lit ? '#8e6222' : '#3a2718';
+        ctx.strokeStyle = lit ? '#fff0a8' : PALETTE.brassMid;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, s.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // Rotating sunburst spokes inside sensor
+        ctx.save();
+        ctx.rotate(lit ? time * 1.8 : 0);
+        ctx.strokeStyle = lit ? '#fff5c2' : 'rgba(232, 198, 128, 0.5)';
+        ctx.lineWidth = 2;
+        for (let k = 0; k < 8; k++) {
+          const a = (k * Math.PI) / 4;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * 6, Math.sin(a) * 6);
+          ctx.lineTo(Math.cos(a) * (s.r - 6), Math.sin(a) * (s.r - 6));
+          ctx.stroke();
+        }
+        ctx.restore();
+
+        // Center jewel
+        ctx.fillStyle = lit ? '#fffde0' : '#9c6c34';
+        ctx.beginPath();
+        ctx.arc(0, 0, 6, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Small "GATE" brass tag below
+        ctx.font = '600 9px Cinzel, Georgia, serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = lit ? '#fff0a8' : PALETTE.parchmentDim;
+        ctx.fillText('DIAL', 0, s.r + 13);
+
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    drawFrescoes(ctx, frescoes, optics, time) {
+      ctx.save();
+      for (let i = 0; i < frescoes.length; i++) {
+        const f = frescoes[i];
+        const info = PigmentSystem.get(f.color);
+        const colors = optics.hitFrescoIds.get(f.id);
+        const matching = colors && colors.has(f.color);
+        const wrongHit = colors && !matching && !f.sealed;
+        const pct = MathUtils.clamp(f.charge, 0, 1);
+
+        ctx.save();
+        ctx.translate(f.x, f.y);
+
+        // Radiant aura when charging or sealed
+        if (f.sealed || matching) {
+          const auraR = f.r * (1.7 + (f.sealed ? Math.sin(time * 2.5 + i) * 0.08 : 0.12));
+          const g = ctx.createRadialGradient(0, 0, f.r * 0.3, 0, 0, auraR);
+          g.addColorStop(0, info.glow);
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.globalAlpha = f.sealed ? 0.52 : 0.38;
+          ctx.fillStyle = g;
+          ctx.beginPath();
+          ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+
+        // Wet plaster medallion background (shifts from chalk parchment to rich pigment)
+        const discGrad = ctx.createRadialGradient(-4, -5, 2, 0, 0, f.r);
+        if (f.sealed) {
+          discGrad.addColorStop(0, info.core);
+          discGrad.addColorStop(0.55, info.hex);
+          discGrad.addColorStop(1, info.dark);
+        } else {
+          discGrad.addColorStop(0, '#5a4534');
+          discGrad.addColorStop(1, '#2b1e15');
+        }
+        ctx.fillStyle = discGrad;
+        ctx.beginPath();
+        ctx.arc(0, 0, f.r, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Bloom overlay while actively charging
+        if (!f.sealed && pct > 0.01) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(0, 0, f.r * (0.25 + 0.75 * pct), 0, Math.PI * 2);
+          ctx.fillStyle = info.hex;
+          ctx.globalAlpha = 0.28 + pct * 0.52;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Icon inside medallion (sinopia chalk → gilded Renaissance fresco)
+        const strokeColor = f.sealed ? '#fff8de' : matching ? info.core : 'rgba(218, 128, 98, 0.72)';
+        this.drawFrescoIcon(ctx, f.icon, f.r * 0.58, strokeColor, f.sealed ? info.core : null);
+
+        // Carved limestone / target-pigment bezel ring
+        ctx.strokeStyle = f.sealed ? '#ffea9a' : info.hex;
+        ctx.lineWidth = f.sealed ? 4 : 3.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, f.r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Outer fine brass ring
+        ctx.strokeStyle = 'rgba(255, 240, 198, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(0, 0, f.r + 3.5, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Charging progress arc
+        if (!f.sealed && pct > 0.01) {
+          ctx.strokeStyle = info.core;
+          ctx.lineWidth = 4;
+          ctx.beginPath();
+          ctx.arc(0, 0, f.r + 6, -Math.PI * 0.5, -Math.PI * 0.5 + pct * Math.PI * 2);
+          ctx.stroke();
+        }
+
+        // Wrong color gentle shake indicator
+        if (wrongHit) {
+          const pulse = 0.5 + Math.sin(time * 8) * 0.35;
+          ctx.strokeStyle = `rgba(255, 245, 220, ${pulse})`;
+          ctx.setLineDash([4, 4]);
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(0, 0, f.r + 7, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // Label pigment name neatly below unsealed medallion
+        if (!f.sealed) {
+          ctx.font = '600 9.5px Cinzel, Georgia, serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = 'rgba(18, 10, 6, 0.8)';
+          ctx.fillText(info.name.toUpperCase(), 0, f.r + 16);
+          ctx.fillStyle = info.core;
+          ctx.fillText(info.name.toUpperCase(), 0, f.r + 15);
+        }
+
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    drawFrescoIcon(ctx, icon, r, color, fill) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.fillStyle = fill || color;
+      ctx.lineWidth = 1.9;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+
+      if (icon === 'sun') {
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.48, 0, Math.PI * 2);
+        if (fill) ctx.fill();
+        ctx.stroke();
+        for (let i = 0; i < 8; i++) {
+          const a = (i * Math.PI) / 4;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * r * 0.65, Math.sin(a) * r * 0.65);
+          ctx.lineTo(Math.cos(a) * r * 1.05, Math.sin(a) * r * 1.05);
+          ctx.stroke();
+        }
+      } else if (icon === 'dove') {
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.9, r * 0.15);
+        ctx.quadraticCurveTo(-r * 0.25, -r * 0.9, r * 0.25, -r * 0.1);
+        ctx.quadraticCurveTo(r * 0.65, -r * 0.45, r * 0.92, -r * 0.1);
+        ctx.quadraticCurveTo(r * 0.45, r * 0.35, -r * 0.15, r * 0.45);
+        ctx.quadraticCurveTo(-r * 0.55, r * 0.55, -r * 0.9, r * 0.15);
+        if (fill) {
+          ctx.globalAlpha = 0.85;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        ctx.stroke();
+      } else if (icon === 'laurel') {
+        ctx.beginPath();
+        ctx.arc(0, r * 0.08, r * 0.68, Math.PI * 0.2, Math.PI * 0.8, true);
+        ctx.stroke();
+        for (let side of [-1, 1]) {
+          for (let k = 0; k < 4; k++) {
+            const a = Math.PI * 0.62 - k * 0.34;
+            const lx = side * Math.cos(a) * r * 0.68;
+            const ly = r * 0.08 + Math.sin(a) * r * 0.68;
+            ctx.beginPath();
+            ctx.ellipse(lx, ly, r * 0.24, r * 0.1, side * -0.5, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+        }
+      } else if (icon === 'chalice') {
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.58, -r * 0.65);
+        ctx.quadraticCurveTo(-r * 0.52, r * 0.12, 0, r * 0.18);
+        ctx.quadraticCurveTo(r * 0.52, r * 0.12, r * 0.58, -r * 0.65);
+        ctx.closePath();
+        if (fill) ctx.fill();
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, r * 0.18);
+        ctx.lineTo(0, r * 0.68);
+        ctx.moveTo(-r * 0.42, r * 0.68);
+        ctx.lineTo(r * 0.42, r * 0.68);
+        ctx.stroke();
+      } else if (icon === 'lyre') {
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.55, -r * 0.65);
+        ctx.bezierCurveTo(-r * 0.78, r * 0.2, -r * 0.35, r * 0.65, 0, r * 0.68);
+        ctx.bezierCurveTo(r * 0.35, r * 0.65, r * 0.78, r * 0.2, r * 0.55, -r * 0.65);
+        ctx.moveTo(-r * 0.55, -r * 0.52);
+        ctx.lineTo(r * 0.55, -r * 0.52);
+        ctx.moveTo(-r * 0.22, -r * 0.52);
+        ctx.lineTo(-r * 0.22, r * 0.6);
+        ctx.moveTo(0, -r * 0.52);
+        ctx.lineTo(0, r * 0.66);
+        ctx.moveTo(r * 0.22, -r * 0.52);
+        ctx.lineTo(r * 0.22, r * 0.6);
+        ctx.stroke();
+      } else if (icon === 'astrolabe') {
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.72, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.ellipse(0, 0, r * 0.72, r * 0.28, -0.45, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.6, r * 0.6);
+        ctx.lineTo(r * 0.6, -r * 0.6);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.16, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // Rose / Star
+        const petals = 6;
+        ctx.beginPath();
+        for (let i = 0; i < petals; i++) {
+          const a = (i * Math.PI * 2) / petals;
+          ctx.moveTo(0, 0);
+          ctx.ellipse(
+            Math.cos(a) * r * 0.42,
+            Math.sin(a) * r * 0.42,
+            r * 0.36,
+            r * 0.18,
+            a,
+            0,
+            Math.PI * 2
+          );
+        }
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.18, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    drawLightBeams(ctx, optics, time) {
+      if (!optics.segments.length) return;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+
+      const shimmer = 0.92 + Math.sin(time * 9) * 0.08;
+
+      for (let i = 0; i < optics.segments.length; i++) {
+        const s = optics.segments[i];
+        const info = PigmentSystem.get(s.color);
+
+        // Wide atmospheric halo
+        ctx.strokeStyle = info.glow;
+        ctx.globalAlpha = 0.16 * shimmer;
+        ctx.lineWidth = 22;
+        ctx.beginPath();
+        ctx.moveTo(s.x1, s.y1);
+        ctx.lineTo(s.x2, s.y2);
+        ctx.stroke();
+
+        // Mid volumetric beam
+        ctx.globalAlpha = 0.42 * shimmer;
+        ctx.lineWidth = 9;
+        ctx.beginPath();
+        ctx.moveTo(s.x1, s.y1);
+        ctx.lineTo(s.x2, s.y2);
+        ctx.stroke();
+
+        // Crisp luminous core
+        ctx.strokeStyle = info.core;
+        ctx.globalAlpha = 0.94;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(s.x1, s.y1);
+        ctx.lineTo(s.x2, s.y2);
+        ctx.stroke();
+      }
+
+      // Impact flares
+      for (let i = 0; i < optics.hits.length; i++) {
+        const h = optics.hits[i];
+        const info = PigmentSystem.get(h.color);
+        const r = h.type === 'mirror' || h.type === 'glass' ? 14 : 9;
+        const g = ctx.createRadialGradient(h.x, h.y, 1, h.x, h.y, r);
+        g.addColorStop(0, info.core);
+        g.addColorStop(0.5, info.glow);
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(h.x, h.y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+    }
+
+    drawGlasses(ctx, glasses, optics, time) {
+      ctx.save();
+      for (let i = 0; i < glasses.length; i++) {
+        const g = glasses[i];
+        const info = PigmentSystem.get(g.color);
+        const active = optics.hitGlassIds.has(g.id);
+
+        ctx.save();
+        ctx.translate(g.x, g.y);
+
+        // Suspension chain straight up
+        ctx.strokeStyle = 'rgba(220, 186, 118, 0.42)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, -g.r - 2);
+        ctx.lineTo(0, -g.r - 24);
+        ctx.stroke();
+
+        // Active glow
+        if (active) {
+          const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, g.r * 1.9);
+          glow.addColorStop(0, info.glow);
+          glow.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = glow;
+          ctx.globalAlpha = 0.55 + Math.sin(time * 5) * 0.1;
+          ctx.beginPath();
+          ctx.arc(0, 0, g.r * 1.9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+
+        // Stained glass translucent gem
+        const fillG = ctx.createRadialGradient(-5, -5, 2, 0, 0, g.r);
+        fillG.addColorStop(0, info.core);
+        fillG.addColorStop(0.55, info.hex);
+        fillG.addColorStop(1, info.dark);
+        ctx.fillStyle = fillG;
+        ctx.globalAlpha = active ? 0.92 : 0.72;
+        ctx.beginPath();
+        ctx.arc(0, 0, g.r - 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+
+        // Faceted diamond inner leading
+        ctx.strokeStyle = 'rgba(255, 250, 232, 0.55)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(0, -g.r + 4);
+        ctx.lineTo(g.r - 4, 0);
+        ctx.lineTo(0, g.r - 4);
+        ctx.lineTo(-g.r + 4, 0);
+        ctx.closePath();
+        ctx.stroke();
+
+        // Ornate brass hoop
+        ctx.strokeStyle = active ? '#fff0ad' : PALETTE.brassBright;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, g.r, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    drawMirrors(ctx, mirrors, input, player, showHint, time) {
+      ctx.save();
+      for (let i = 0; i < mirrors.length; i++) {
+        const m = mirrors[i];
+        const isHovered = input.hoveredMirror === m || input.draggingMirror === m;
+        const isSplitter = m.kind === 'splitter';
+        const distToPlayer = Math.hypot(player.centerX - m.x, player.centerY - m.y);
+        const canPolish = m.veiled && distToPlayer < CONFIG.POLISH_RADIUS + 20;
+
+        ctx.save();
+        ctx.translate(m.x, m.y);
+
+        // Protractor astrolabe dial on hover/drag or hint
+        if (isHovered || showHint) {
+          const dialR = m.halfLen + 16;
+          ctx.strokeStyle = isHovered ? 'rgba(255, 232, 160, 0.55)' : 'rgba(235, 112, 82, 0.45)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([3, 4]);
+          ctx.beginPath();
+          ctx.arc(0, 0, dialR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Hint solution target angle ticks
+          if (showHint && m.hintAngle !== undefined) {
+            ctx.save();
+            ctx.rotate(m.hintAngle);
+            ctx.strokeStyle = 'rgba(255, 118, 86, 0.85)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(-m.halfLen - 8, 0);
+            ctx.lineTo(m.halfLen + 8, 0);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          if (isHovered) {
+            const degVal = Math.round(((m.angle * 180) / Math.PI + 360) % 180);
+            ctx.font = '700 10px Cinzel, Georgia, serif';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = PALETTE.brassGleam;
+            ctx.fillText(`${degVal}°`, 0, -dialR - 6);
+          }
+        }
+
+        // Mounting bracket ring
+        ctx.fillStyle = 'rgba(28, 18, 11, 0.65)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 12, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Rotated mirror assembly
+        ctx.save();
+        ctx.rotate(m.angle);
+
+        // Drop shadow
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.45)';
+        ctx.fillRect(-m.halfLen - 2, -5, m.halfLen * 2 + 4, 14);
+
+        // Brass frame backing
+        const frameGrad = ctx.createLinearGradient(0, -6, 0, 6);
+        frameGrad.addColorStop(0, isSplitter ? '#b4e4e8' : PALETTE.brassGleam);
+        frameGrad.addColorStop(0.5, isSplitter ? '#4b9ca6' : PALETTE.brassMid);
+        frameGrad.addColorStop(1, isSplitter ? '#204b52' : PALETTE.brassDark);
+        ctx.fillStyle = frameGrad;
+        ctx.beginPath();
+        ctx.roundRect(-m.halfLen - 3, -6, m.halfLen * 2 + 6, 12, 4);
+        ctx.fill();
+
+        // Reflective silvered surface (or aqua crystal for splitter)
+        ctx.fillStyle = m.veiled
+          ? '#a69882'
+          : isSplitter
+            ? 'rgba(202, 248, 255, 0.88)'
+            : '#f0f7fa';
+        ctx.fillRect(-m.halfLen + 1, -2.5, m.halfLen * 2 - 2, 5);
+
+        // Veiled chalk dust cloth overlay
+        if (m.veiled) {
+          ctx.fillStyle = 'rgba(226, 206, 174, 0.88)';
+          ctx.beginPath();
+          ctx.roundRect(-m.halfLen - 1, -9, m.halfLen * 2 + 2, 18, 5);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(128, 102, 72, 0.7)';
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // End finials
+        ctx.fillStyle = isSplitter ? '#d2faff' : PALETTE.brassBright;
+        ctx.beginPath();
+        ctx.arc(-m.halfLen - 2, 0, 4.5, 0, Math.PI * 2);
+        ctx.arc(m.halfLen + 2, 0, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.restore();
+
+        // Center brass pivot knob
+        ctx.fillStyle = isHovered ? '#fff2b8' : isSplitter ? '#7ae4f0' : PALETTE.brassBright;
+        ctx.strokeStyle = '#3a2410';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        if (isSplitter) {
+          ctx.moveTo(0, -6.5);
+          ctx.lineTo(6.5, 0);
+          ctx.lineTo(0, 6.5);
+          ctx.lineTo(-6.5, 0);
+          ctx.closePath();
+        } else {
+          ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
+        }
+        ctx.fill();
+        ctx.stroke();
+
+        // Diegetic polish prompt when veiled
+        if (m.veiled) {
+          const bounce = Math.sin(time * 5) * 2.5;
+          ctx.font = '700 9.5px Cinzel, Georgia, serif';
+          ctx.textAlign = 'center';
+          const label = canPolish ? 'POLISH [E]' : 'DUSTY';
+          ctx.fillStyle = 'rgba(18, 11, 6, 0.85)';
+          ctx.fillRect(-34, -36 + bounce, 68, 15);
+          ctx.strokeStyle = canPolish ? '#ffe588' : PALETTE.parchmentDim;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(-34, -36 + bounce, 68, 15);
+          ctx.fillStyle = canPolish ? '#fff2ad' : PALETTE.parchment;
+          ctx.fillText(label, 0, -25 + bounce);
+        }
+
+        // Splitter tiny legend tag
+        if (isSplitter && !m.veiled && !isHovered) {
+          ctx.font = '600 8px Cinzel, Georgia, serif';
+          ctx.textAlign = 'center';
+          ctx.fillStyle = 'rgba(180, 245, 255, 0.72)';
+          ctx.fillText('SPLIT', 0, m.halfLen - 2);
+        }
+
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    drawGoldLeaves(ctx, leaves, time) {
+      ctx.save();
+      for (let i = 0; i < leaves.length; i++) {
+        const l = leaves[i];
+        if (l.collected) continue;
+        const bob = Math.sin(time * 3.2 + i * 1.3) * 4;
+        ctx.save();
+        ctx.translate(l.x, l.y + bob);
+
+        const g = ctx.createRadialGradient(0, 0, 1, 0, 0, 14);
+        g.addColorStop(0, 'rgba(255, 232, 130, 0.8)');
+        g.addColorStop(1, 'rgba(255, 200, 60, 0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, 14, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.rotate(Math.sin(time * 2 + i) * 0.25);
+        ctx.fillStyle = '#ffe580';
+        ctx.strokeStyle = '#9c6e18';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, -8);
+        ctx.lineTo(6, 0);
+        ctx.lineTo(0, 8);
+        ctx.lineTo(-6, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    drawPlayer(ctx, p, level, time) {
+      ctx.save();
+
+      // Flowing terracotta sash scarf
+      if (p.scarf.length > 1) {
+        ctx.strokeStyle = PALETTE.sanguine;
+        ctx.lineWidth = 4.5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p.scarf[0].x, p.scarf[0].y);
+        for (let i = 1; i < p.scarf.length; i++) {
+          ctx.lineTo(p.scarf[i].x, p.scarf[i].y);
+        }
+        ctx.stroke();
+      }
+
+      const cx = p.centerX;
+      const feetY = p.y + p.h;
+      const walkSwing = p.grounded && Math.abs(p.vx) > 20 ? Math.sin(p.animTime * 2) * 5 : 0;
+
+      // Ground shadow
+      if (p.grounded) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+        ctx.beginPath();
+        ctx.ellipse(cx, feetY + 1, 11, 3.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.translate(cx, p.y);
+      ctx.scale(p.facing, 1);
+
+      // Boots / legs
+      ctx.strokeStyle = '#2d1c10';
+      ctx.lineWidth = 4.5;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-3, 26);
+      ctx.lineTo(-3 - walkSwing, 36);
+      ctx.moveTo(3, 26);
+      ctx.lineTo(3 + walkSwing, 36);
+      ctx.stroke();
+
+      // Renaissance cream tunic & leather artisan apron
+      ctx.fillStyle = '#efe0c2';
+      ctx.beginPath();
+      ctx.roundRect(-8, 12, 16, 17, 4);
+      ctx.fill();
+      ctx.strokeStyle = '#3b2413';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      ctx.fillStyle = '#6c4223';
+      ctx.fillRect(-5, 16, 10, 12);
+
+      // Terracotta sash belt
+      ctx.fillStyle = PALETTE.sanguine;
+      ctx.fillRect(-8, 22, 16, 3.5);
+
+      // Head
+      ctx.fillStyle = '#f0cba6';
+      ctx.beginPath();
+      ctx.arc(1, 7, 6.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#4a2f1a';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Eye
+      ctx.fillStyle = '#24140a';
+      ctx.beginPath();
+      ctx.arc(3.5, 6.5, 1.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Florentine Renaissance artist beret
+      ctx.fillStyle = '#8b2f20';
+      ctx.beginPath();
+      ctx.ellipse(-0.5, 2.2, 8.2, 3.8, -0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#e0b96a';
+      ctx.lineWidth = 0.8;
+      ctx.stroke();
+
+      // Tiny brass rag/spyglass when polishing
+      if (p.polishAnim > 0) {
+        const wave = Math.sin(time * 24) * 5;
+        ctx.strokeStyle = '#f8e6a8';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(6, 16);
+        ctx.lineTo(16, 10 + wave);
+        ctx.stroke();
+      } else {
+        // Arm with small brush
+        ctx.strokeStyle = '#efe0c2';
+        ctx.lineWidth = 3.2;
+        ctx.beginPath();
+        ctx.moveTo(4, 15);
+        ctx.lineTo(9 + walkSwing * 0.35, 22);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    drawDustMotes(ctx, motes, time) {
+      ctx.save();
+      for (let i = 0; i < motes.length; i++) {
+        const m = motes[i];
+        const flicker = 0.65 + Math.sin(time * 1.8 + m.phase) * 0.35;
+        ctx.fillStyle = `rgba(255, 236, 178, ${m.alpha * flicker})`;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y, m.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    drawParticles(ctx, list) {
+      ctx.save();
+      for (let i = 0; i < list.length; i++) {
+        const p = list[i];
+        const t = p.life / p.maxLife;
+        ctx.globalAlpha = 1 - t;
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r * (1 - t * 0.45), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    drawHintGuides(ctx, level, hintTimer, time) {
+      const alpha = Math.min(1, hintTimer) * (0.55 + Math.sin(time * 4) * 0.15);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = '#ff8c66';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 6]);
+      for (let i = 0; i < level.mirrors.length; i++) {
+        const m = level.mirrors[i];
+        if (m.hintAngle === undefined) continue;
+        const a = m.hintAngle;
+        const tx = Math.cos(a) * (m.halfLen + 10);
+        const ty = Math.sin(a) * (m.halfLen + 10);
+        ctx.beginPath();
+        ctx.moveTo(m.x - tx, m.y - ty);
+        ctx.lineTo(m.x + tx, m.y + ty);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    drawHUD(ctx, game) {
+      const H = CONFIG.HUD_HEIGHT;
+      const W = CONFIG.WIDTH;
+      ctx.save();
+
+      // Bar backdrop
+      const barGrad = ctx.createLinearGradient(0, 0, 0, H);
+      barGrad.addColorStop(0, 'rgba(26, 17, 11, 0.94)');
+      barGrad.addColorStop(1, 'rgba(42, 28, 18, 0.88)');
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Bottom antique brass hairline
+      ctx.fillStyle = 'rgba(224, 185, 106, 0.52)';
+      ctx.fillRect(0, H - 1.5, W, 1.5);
+
+      const level = game.levelState;
+      const sealed = level.frescoes.filter((f) => f.sealed).length;
+      const total = level.frescoes.length;
+
+      // Left: Level Title
+      ctx.font = '700 13px Cinzel, Georgia, serif';
+      ctx.textAlign = 'left';
+      ctx.fillStyle = PALETTE.brassGleam;
+      ctx.fillText(level.name, 16, 20);
+      ctx.font = 'italic 12px "Cormorant Garamond", Georgia, serif';
+      ctx.fillStyle = PALETTE.parchmentDim;
+      ctx.fillText(level.subtitle, 16, 36);
+
+      // Center: Fresco seals + Sundial timer
+      const cx = W * 0.5 + 18;
+      // Medallion progress dots
+      for (let i = 0; i < total; i++) {
+        const f = level.frescoes[i];
+        const info = PigmentSystem.get(f.color);
+        const dx = cx - (total * 20) * 0.5 + i * 22 + 10;
+        ctx.fillStyle = f.sealed ? info.hex : 'rgba(255,255,255,0.12)';
+        ctx.strokeStyle = f.sealed ? '#fff0a8' : info.hex;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(dx, 16, 6.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.font = '600 9.5px Cinzel, Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = PALETTE.parchmentDim;
+      ctx.fillText(`${sealed}/${total} FRESCOES`, cx, 36);
+
+      // Daylight Sundial Gauge
+      const dialX = cx + 112;
+      const ratio = MathUtils.clamp(level.timeLeft / level.timeLimit, 0, 1);
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(dialX - 42, 11, 84, 8);
+      const tGrad = ctx.createLinearGradient(dialX - 42, 0, dialX + 42, 0);
+      tGrad.addColorStop(0, '#c84b31');
+      tGrad.addColorStop(0.45, '#f0b844');
+      tGrad.addColorStop(1, '#fff0a8');
+      ctx.fillStyle = tGrad;
+      ctx.fillRect(dialX - 41, 12, Math.max(0, 82 * ratio), 6);
+      ctx.strokeStyle = 'rgba(224,185,106,0.6)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(dialX - 42, 11, 84, 8);
+
+      const mins = Math.floor(level.timeLeft / 60);
+      const secs = Math.floor(level.timeLeft % 60);
+      ctx.font = '600 10px Cinzel, Georgia, serif';
+      ctx.fillStyle = ratio < 0.25 ? '#ff947a' : PALETTE.brassGleam;
+      ctx.fillText(`${mins}:${secs.toString().padStart(2, '0')}`, dialX, 36);
+
+      // Score readout
+      ctx.font = '700 11px Cinzel, Georgia, serif';
+      ctx.textAlign = 'right';
+      ctx.fillStyle = '#ffe58a';
+      ctx.fillText(`✦ ${game.score}`, W - 166, 26);
+
+      // HUD clickable icon buttons (Hint, Reset, Mute)
+      this.drawHUDButton(ctx, game.buttons.hint, game.hintTimer > 0);
+      this.drawHUDButton(ctx, game.buttons.reset, false);
+      this.drawHUDButton(ctx, game.buttons.mute, game.audio.muted);
+
+      ctx.restore();
+    }
+
+    drawHUDButton(ctx, btn, active) {
+      ctx.save();
+      ctx.fillStyle = active ? 'rgba(182, 122, 46, 0.55)' : 'rgba(66, 44, 24, 0.72)';
+      ctx.strokeStyle = active ? '#fff0a8' : 'rgba(224, 185, 106, 0.5)';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(btn.x, btn.y, btn.w, btn.h, 4);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '700 10px Cinzel, Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = active ? '#fff6d0' : PALETTE.parchment;
+      ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5 + 0.5);
+      ctx.restore();
+    }
+
+    drawModalCard(ctx, cx, cy, w, h) {
+      ctx.save();
+      // Dim dome slightly
+      ctx.fillStyle = 'rgba(14, 8, 4, 0.58)';
+      ctx.fillRect(0, CONFIG.HUD_HEIGHT, CONFIG.WIDTH, CONFIG.HEIGHT - CONFIG.HUD_HEIGHT);
+
+      // Parchment & dark walnut card
+      const x = cx - w * 0.5;
+      const y = cy - h * 0.5;
+      const cardGrad = ctx.createLinearGradient(x, y, x, y + h);
+      cardGrad.addColorStop(0, 'rgba(48, 32, 20, 0.96)');
+      cardGrad.addColorStop(1, 'rgba(26, 17, 11, 0.96)');
+      ctx.fillStyle = cardGrad;
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, 8);
+      ctx.fill();
+
+      ctx.strokeStyle = PALETTE.brassBright;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+
+      ctx.strokeStyle = 'rgba(255, 236, 180, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(x + 6, y + 6, w - 12, h - 12, 5);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    drawPrimaryButton(ctx, btn) {
+      ctx.save();
+      const g = ctx.createLinearGradient(btn.x, btn.y, btn.x, btn.y + btn.h);
+      g.addColorStop(0, '#ebd082');
+      g.addColorStop(0.55, '#b88332');
+      g.addColorStop(1, '#7c531b');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.roundRect(btn.x, btn.y, btn.w, btn.h, 5);
+      ctx.fill();
+      ctx.strokeStyle = '#fff1c4';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.font = '700 13px Cinzel, Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#1e1208';
+      ctx.fillText(btn.label, btn.x + btn.w * 0.5, btn.y + btn.h * 0.5 + 1);
+      ctx.restore();
+    }
+
+    drawTitleOverlay(ctx, game) {
+      this.drawModalCard(ctx, 450, 272, 470, 268);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = PALETTE.brassGleam;
+      ctx.font = '900 32px Cinzel, Georgia, serif';
+      ctx.fillText('FRESCO CATROPIC', 450, 198);
+
+      ctx.font = 'italic 16px "Cormorant Garamond", Georgia, serif';
+      ctx.fillStyle = PALETTE.parchment;
+      ctx.fillText('Direct the sun’s beam across the vaulted dome scaffold.', 450, 228);
+      ctx.fillText('Tint light with pigment glass and awaken every fresco before dusk.', 450, 250);
+
+      // Decorative level select row
+      ctx.font = '600 10px Cinzel, Georgia, serif';
+      ctx.fillStyle = PALETTE.parchmentDim;
+      ctx.fillText('SELECT VAULT', 450, 278);
+
+      for (let i = 0; i < game.levelButtons.length; i++) {
+        const b = game.levelButtons[i];
+        const selected = i === game.levelIndex;
+        const stars = game.bestStars[i] || 0;
+        ctx.fillStyle = selected ? 'rgba(224, 185, 106, 0.35)' : 'rgba(22, 14, 9, 0.72)';
+        ctx.strokeStyle = selected ? '#fff0ad' : 'rgba(224, 185, 106, 0.45)';
+        ctx.lineWidth = selected ? 2 : 1;
+        ctx.beginPath();
+        ctx.roundRect(b.x, b.y, b.w, b.h, 4);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.font = '700 12px Cinzel, Georgia, serif';
+        ctx.fillStyle = selected ? '#fff2bd' : PALETTE.parchment;
+        ctx.fillText(b.label, b.x + b.w * 0.5, b.y + 18);
+
+        ctx.font = '10px Georgia, serif';
+        ctx.fillStyle = stars > 0 ? '#ffd866' : 'rgba(255,255,255,0.22)';
+        ctx.fillText('★'.repeat(stars) + '☆'.repeat(3 - stars), b.x + b.w * 0.5, b.y + 33);
+      }
+
+      this.drawPrimaryButton(ctx, game.buttons.start);
+      ctx.restore();
+    }
+
+    drawLevelCompleteOverlay(ctx, game) {
+      this.drawModalCard(ctx, 450, 272, 410, 224);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.font = '700 24px Cinzel, Georgia, serif';
+      ctx.fillStyle = PALETTE.brassGleam;
+      ctx.fillText('FRESCO SEALED!', 450, 206);
+
+      ctx.font = 'italic 16px "Cormorant Garamond", Georgia, serif';
+      ctx.fillStyle = PALETTE.parchment;
+      ctx.fillText(game.levelState.name, 450, 232);
+
+      // Stars
+      ctx.font = '32px Georgia, serif';
+      ctx.fillStyle = '#ffdc6b';
+      const s = game.lastEarnedStars;
+      ctx.fillText('★'.repeat(s) + '☆'.repeat(3 - s), 450, 274);
+
+      ctx.font = '700 12px Cinzel, Georgia, serif';
+      ctx.fillStyle = PALETTE.parchmentDim;
+      ctx.fillText(`TOTAL SCORE  ✦ ${game.score}`, 450, 304);
+
+      this.drawPrimaryButton(ctx, game.buttons.next);
+      ctx.restore();
+    }
+
+    drawTimeoutOverlay(ctx, game) {
+      this.drawModalCard(ctx, 450, 272, 390, 206);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.font = '700 24px Cinzel, Georgia, serif';
+      ctx.fillStyle = '#f28b74';
+      ctx.fillText('TWILIGHT FELL', 450, 214);
+
+      ctx.font = 'italic 16px "Cormorant Garamond", Georgia, serif';
+      ctx.fillStyle = PALETTE.parchment;
+      ctx.fillText('The sun passed beyond the oculus before the plaster set.', 450, 246);
+      ctx.fillText('Adjust your mirrors swiftly to seal the frescoes.', 450, 270);
+
+      this.drawPrimaryButton(ctx, game.buttons.retry);
+      ctx.restore();
+    }
+
+    drawVictoryOverlay(ctx, game) {
+      this.drawModalCard(ctx, 450, 272, 460, 248);
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.font = '900 26px Cinzel, Georgia, serif';
+      ctx.fillStyle = PALETTE.brassGleam;
+      ctx.fillText('MASTER OF THE CUPOLA', 450, 202);
+
+      ctx.font = 'italic 17px "Cormorant Garamond", Georgia, serif';
+      ctx.fillStyle = PALETTE.parchment;
+      ctx.fillText('Every vault of the Renaissance dome shines in living color!', 450, 232);
+
+      const totalStars = game.bestStars.reduce((a, b) => a + (b || 0), 0);
+      ctx.font = '26px Georgia, serif';
+      ctx.fillStyle = '#ffdc6b';
+      ctx.fillText(`★ ${totalStars} / ${LEVELS.length * 3}`, 450, 274);
+
+      ctx.font = '700 13px Cinzel, Georgia, serif';
+      ctx.fillStyle = PALETTE.parchmentDim;
+      ctx.fillText(`FINAL SCORE  ✦ ${game.score}`, 450, 306);
+
+      this.drawPrimaryButton(ctx, game.buttons.playAgain);
+      ctx.restore();
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     11. Game — Main Simulation Controller & State Machine
+     ------------------------------------------------------------------------ */
+  class Game {
+    constructor(canvas) {
+      this.canvas = canvas;
+      this.ctx = canvas.getContext('2d');
+      this.audio = new AudioEngine();
+      this.optics = new OpticsEngine();
+      this.particles = new ParticleSystem();
+      this.renderer = new DomeRenderer();
+      this.player = new Player(140, 410);
+      this.input = new InputHandler(canvas, this);
+
+      this.state = 'title'; // 'title' | 'playing' | 'levelComplete' | 'timeout' | 'victory'
+      this.levelIndex = 0;
+      this.score = 0;
+      this.hintTimer = 0;
+      this.lastEarnedStars = 0;
+      this.time = 0;
+      this.lastFrame = 0;
+      this.bestStars = this.loadProgress();
+
+      this.buttons = {
+        hint:      { x: 742, y: 10, w: 50, h: 24, label: 'HINT' },
+        reset:     { x: 798, y: 10, w: 46, h: 24, label: '↺' },
+        mute:      { x: 850, y: 10, w: 36, h: 24, label: '♪' },
+        start:     { x: 358, y: 344, w: 184, h: 40, label: 'BEGIN WORK' },
+        next:      { x: 358, y: 326, w: 184, h: 40, label: 'NEXT VAULT' },
+        retry:     { x: 358, y: 304, w: 184, h: 40, label: 'TRY AGAIN' },
+        playAgain: { x: 358, y: 332, w: 184, h: 40, label: 'PAINT ANEW' },
+      };
+
+      this.levelButtons = LEVELS.map((lvl, idx) => ({
+        index: idx,
+        x: 274 + idx * 60,
+        y: 288,
+        w: 52,
+        h: 42,
+        label: ['I', 'II', 'III', 'IV', 'V', 'VI'][idx],
+      }));
+
+      this.loadLevel(0);
+      this.opticsResult = this.optics.trace(this.levelState);
+      this.handleDPR();
+      window.addEventListener('resize', () => this.handleDPR());
+      this.startLoop();
+    }
+
+    handleDPR() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      if (this.canvas.width !== CONFIG.WIDTH * dpr || this.canvas.height !== CONFIG.HEIGHT * dpr) {
+        this.canvas.width = CONFIG.WIDTH * dpr;
+        this.canvas.height = CONFIG.HEIGHT * dpr;
+        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      }
+    }
+
+    loadProgress() {
+      try {
+        const raw = localStorage.getItem(CONFIG.STORAGE_KEY);
+        if (!raw) return new Array(LEVELS.length).fill(0);
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : new Array(LEVELS.length).fill(0);
+      } catch {
+        return new Array(LEVELS.length).fill(0);
+      }
+    }
+
+    saveProgress() {
+      try {
+        localStorage.setItem(CONFIG.STORAGE_KEY, JSON.stringify(this.bestStars));
+      } catch {
+        // Ignore storage errors in restricted contexts
+      }
+    }
+
+    loadLevel(idx) {
+      this.levelIndex = MathUtils.clamp(idx, 0, LEVELS.length - 1);
+      const src = LEVELS[this.levelIndex];
+
+      // Deep clone mutable state
+      this.levelState = {
+        id: src.id,
+        name: src.name,
+        subtitle: src.subtitle,
+        timeLimit: src.timeLimit,
+        timeLeft: src.timeLimit,
+        oculus: { ...src.oculus },
+        platforms: src.platforms.map((p) => ({ ...p })),
+        ladders: src.ladders.map((l) => ({ ...l })),
+        pillars: src.pillars.map((p) => ({ ...p })),
+        mirrors: src.mirrors.map((m) => ({ ...m })),
+        glasses: src.glasses.map((g) => ({ ...g })),
+        frescoes: src.frescoes.map((f) => ({ ...f, charge: 0, sealed: false })),
+        sensors: src.sensors.map((s) => ({ ...s, active: false })),
+        shutters: src.shutters.map((sh) => ({ ...sh, openAmount: 0, wasOpen: false })),
+        crates: src.crates.map((c) => ({
+          ...c,
+          cx: c.pivotX,
+          cy: c.pivotY + c.ropeLen,
+        })),
+        goldLeaves: src.goldLeaves.map((g) => ({ ...g, collected: false })),
+      };
+
+      this.hintTimer = 0;
+      this.player.reset(src.spawn.x, src.spawn.y);
+      this.opticsResult = this.optics.trace(this.levelState);
+    }
+
+    findMirrorAt(x, y, radius) {
+      let best = null;
+      let bestD = radius;
+      for (let i = 0; i < this.levelState.mirrors.length; i++) {
+        const m = this.levelState.mirrors[i];
+        const d = Math.hypot(x - m.x, y - m.y);
+        if (d < bestD) {
+          bestD = d;
+          best = m;
+        }
+      }
+      return best;
+    }
+
+    rotateMirror(mirror, targetAngle, allowSnap) {
+      let next = MathUtils.normalizeAngle(targetAngle);
+      if (allowSnap) {
+        // Soft architectural detent on 45° increments (±2.2°)
+        const step = Math.PI / 4;
+        const nearest = Math.round(next / step) * step;
+        if (Math.abs(MathUtils.angleDiffHalfTurn(next, nearest)) < deg(2.2)) {
+          if (Math.abs(MathUtils.angleDiffHalfTurn(mirror.angle, nearest)) > deg(0.2)) {
+            this.audio.playSnap();
+          }
+          next = MathUtils.normalizeAngle(nearest);
+        } else if (Math.abs(MathUtils.angleDiffHalfTurn(next, mirror.angle)) > deg(1.8)) {
+          this.audio.playBrassTick(1);
+        }
+      } else {
+        this.audio.playBrassTick(1.12);
+      }
+      mirror.angle = next;
+    }
+
+    polishNearbyMirror() {
+      for (let i = 0; i < this.levelState.mirrors.length; i++) {
+        const m = this.levelState.mirrors[i];
+        if (!m.veiled) continue;
+        const d = Math.hypot(this.player.centerX - m.x, this.player.centerY - m.y);
+        if (d <= CONFIG.POLISH_RADIUS + 20) {
+          m.veiled = false;
+          this.player.polishAnim = 1;
+          this.score += 100;
+          this.audio.playPolish();
+          this.particles.emit(m.x, m.y, 18, {
+            color: '#f2e4c8',
+            speedMin: 35,
+            speedMax: 120,
+            sizeMin: 2,
+            sizeMax: 4.5,
+            lifeMin: 0.4,
+            lifeMax: 0.85,
+            gravity: 60,
+          });
+          return true;
+        }
+      }
+      return false;
+    }
+
+    onKeyPress(code) {
+      if (code === 'KeyM') {
+        const muted = this.audio.toggleMute();
+        this.buttons.mute.label = muted ? '✕' : '♪';
+        return;
+      }
+
+      if (this.state === 'title' && (code === 'Enter' || code === 'Space')) {
+        this.startPlaying(this.levelIndex);
+        return;
+      }
+      if (this.state === 'levelComplete' && (code === 'Enter' || code === 'Space')) {
+        this.advanceLevel();
+        return;
+      }
+      if (this.state === 'timeout' && (code === 'Enter' || code === 'Space' || code === 'KeyR')) {
+        this.loadLevel(this.levelIndex);
+        this.state = 'playing';
+        return;
+      }
+      if (this.state === 'victory' && (code === 'Enter' || code === 'Space')) {
+        this.score = 0;
+        this.startPlaying(0);
+        return;
+      }
+
+      if (this.state !== 'playing') return;
+
+      if (code === 'KeyR') {
+        this.loadLevel(this.levelIndex);
+        this.audio.playBrassTick(0.8);
+      } else if (code === 'KeyE') {
+        this.polishNearbyMirror();
+      } else if (code === 'KeyH') {
+        this.hintTimer = 5.5;
+        this.audio.playSnap();
+      }
+    }
+
+    hitButton(btn, x, y) {
+      return x >= btn.x && x <= btn.x + btn.w && y >= btn.y && y <= btn.y + btn.h;
+    }
+
+    isOverInteractiveButton(x, y) {
+      if (
+        this.hitButton(this.buttons.hint, x, y) ||
+        this.hitButton(this.buttons.reset, x, y) ||
+        this.hitButton(this.buttons.mute, x, y)
+      ) {
+        return true;
+      }
+      if (this.state === 'title') {
+        if (this.hitButton(this.buttons.start, x, y)) return true;
+        return this.levelButtons.some((b) => this.hitButton(b, x, y));
+      }
+      if (this.state === 'levelComplete') return this.hitButton(this.buttons.next, x, y);
+      if (this.state === 'timeout') return this.hitButton(this.buttons.retry, x, y);
+      if (this.state === 'victory') return this.hitButton(this.buttons.playAgain, x, y);
+      return false;
+    }
+
+    handleButtonClick(x, y) {
+      if (this.hitButton(this.buttons.mute, x, y)) {
+        const muted = this.audio.toggleMute();
+        this.buttons.mute.label = muted ? '✕' : '♪';
+        return true;
+      }
+      if (this.hitButton(this.buttons.reset, x, y)) {
+        this.loadLevel(this.levelIndex);
+        if (this.state !== 'title') this.state = 'playing';
+        this.audio.playBrassTick(0.85);
+        return true;
+      }
+      if (this.hitButton(this.buttons.hint, x, y)) {
+        this.hintTimer = this.hintTimer > 0 ? 0 : 6.0;
+        this.audio.playSnap();
+        return true;
+      }
+
+      if (this.state === 'title') {
+        for (let i = 0; i < this.levelButtons.length; i++) {
+          const b = this.levelButtons[i];
+          if (this.hitButton(b, x, y)) {
+            this.loadLevel(b.index);
+            this.audio.playBrassTick(1.1);
+            return true;
+          }
+        }
+        if (this.hitButton(this.buttons.start, x, y)) {
+          this.startPlaying(this.levelIndex);
+          return true;
+        }
+      } else if (this.state === 'levelComplete' && this.hitButton(this.buttons.next, x, y)) {
+        this.advanceLevel();
+        return true;
+      } else if (this.state === 'timeout' && this.hitButton(this.buttons.retry, x, y)) {
+        this.loadLevel(this.levelIndex);
+        this.state = 'playing';
+        return true;
+      } else if (this.state === 'victory' && this.hitButton(this.buttons.playAgain, x, y)) {
+        this.score = 0;
+        this.startPlaying(0);
+        return true;
+      }
+      return false;
+    }
+
+    startPlaying(idx) {
+      this.loadLevel(idx);
+      this.state = 'playing';
+      this.audio.playSnap();
+    }
+
+    advanceLevel() {
+      if (this.levelIndex + 1 < LEVELS.length) {
+        this.loadLevel(this.levelIndex + 1);
+        this.state = 'playing';
+      } else {
+        this.state = 'victory';
+      }
+    }
+
+    update(dt) {
+      this.time += dt;
+      this.particles.update(dt, this.time);
+
+      // Keep swinging crates gently alive even on title backdrop
+      for (let i = 0; i < this.levelState.crates.length; i++) {
+        const c = this.levelState.crates[i];
+        const angle = Math.sin(this.time * c.speed + c.phase) * c.amp;
+        c.cx = c.pivotX + Math.sin(angle) * c.ropeLen;
+        c.cy = c.pivotY + Math.cos(angle) * c.ropeLen;
+      }
+
+      if (this.state === 'playing') {
+        this.levelState.timeLeft = Math.max(0, this.levelState.timeLeft - dt);
+        if (this.hintTimer > 0) this.hintTimer = Math.max(0, this.hintTimer - dt);
+
+        // Update apprentice artisan movement
+        this.player.update(dt, this.input, this.levelState, this.audio, this.particles);
+
+        // Keyboard fine mirror aiming (Q CCW / E or Z CW) when standing near a mirror
+        const qDown = this.input.isDown('KeyQ');
+        const cwDown = this.input.isDown('KeyZ') || this.input.isDown('KeyE');
+        if (qDown || cwDown) {
+          const m = this.findMirrorAt(this.player.centerX, this.player.centerY, 72);
+          if (m && !m.veiled) {
+            const dir = qDown ? -1 : 1;
+            this.rotateMirror(m, m.angle + dir * deg(58) * dt, false);
+          }
+        }
+
+        // Auto-polish veiled mirror when walking right next to it
+        for (let i = 0; i < this.levelState.mirrors.length; i++) {
+          const m = this.levelState.mirrors[i];
+          if (m.veiled && Math.hypot(this.player.centerX - m.x, this.player.centerY - m.y) < 34) {
+            this.polishNearbyMirror();
+          }
+        }
+
+        // Collect floating gold leaves
+        for (let i = 0; i < this.levelState.goldLeaves.length; i++) {
+          const g = this.levelState.goldLeaves[i];
+          if (g.collected) continue;
+          if (Math.hypot(this.player.centerX - g.x, this.player.centerY - g.y) < 26) {
+            g.collected = true;
+            this.score += 150;
+            this.audio.playGoldLeaf();
+            this.particles.emit(g.x, g.y, 12, {
+              color: '#ffe57a',
+              speedMin: 30,
+              speedMax: 105,
+              sizeMin: 1.8,
+              sizeMax: 3.6,
+              gravity: 40,
+            });
+          }
+        }
+
+        // Trace optics
+        this.opticsResult = this.optics.trace(this.levelState);
+
+        // Update sensors & sliding wooden shutters
+        for (let i = 0; i < this.levelState.shutters.length; i++) {
+          const sh = this.levelState.shutters[i];
+          const powered = this.levelState.sensors.some(
+            (s) => s.targetShutter === sh.id && this.opticsResult.hitSensorIds.has(s.id)
+          );
+          if (powered && !sh.wasOpen && sh.openAmount < 0.15) {
+            this.audio.playShutterOpen();
+          }
+          sh.wasOpen = powered;
+          if (powered) {
+            sh.openAmount = Math.min(1, sh.openAmount + dt * 1.35);
+          } else {
+            sh.openAmount = Math.max(0, sh.openAmount - dt * 0.28);
+          }
+        }
+
+        // Charge & seal fresco medallions
+        let allSealed = true;
+        for (let i = 0; i < this.levelState.frescoes.length; i++) {
+          const f = this.levelState.frescoes[i];
+          if (f.sealed) continue;
+
+          const colors = this.opticsResult.hitFrescoIds.get(f.id);
+          const matching = colors && colors.has(f.color);
+          if (matching) {
+            f.charge = Math.min(1, f.charge + dt * CONFIG.CHARGE_RATE);
+            if (Math.random() < dt * 12) {
+              const info = PigmentSystem.get(f.color);
+              this.particles.emit(f.x, f.y, 1, {
+                color: info.core,
+                speedMin: 20,
+                speedMax: 65,
+                sizeMin: 1.4,
+                sizeMax: 3.0,
+                lifeMin: 0.3,
+                lifeMax: 0.6,
+                gravity: -20,
+              });
+            }
+            if (f.charge >= 1) {
+              f.sealed = true;
+              this.score += 300;
+              this.audio.playFrescoSeal();
+              const info = PigmentSystem.get(f.color);
+              this.particles.emit(f.x, f.y, 26, {
+                color: info.hex,
+                speedMin: 45,
+                speedMax: 165,
+                sizeMin: 2.2,
+                sizeMax: 5.0,
+                lifeMin: 0.5,
+                lifeMax: 1.05,
+                gravity: 65,
+              });
+              this.particles.emit(f.x, f.y, 14, {
+                color: '#fff4be',
+                speedMin: 30,
+                speedMax: 120,
+                sizeMin: 1.8,
+                sizeMax: 3.5,
+                lifeMin: 0.4,
+                lifeMax: 0.9,
+                gravity: 25,
+              });
+            }
+          } else {
+            f.charge = Math.max(0, f.charge - dt * CONFIG.DECAY_RATE);
+          }
+
+          if (!f.sealed) allSealed = false;
+        }
+
+        if (allSealed) {
+          const ratio = this.levelState.timeLeft / this.levelState.timeLimit;
+          const stars = ratio >= 0.52 ? 3 : ratio >= 0.25 ? 2 : 1;
+          this.lastEarnedStars = stars;
+          if (stars > (this.bestStars[this.levelIndex] || 0)) {
+            this.bestStars[this.levelIndex] = stars;
+            this.saveProgress();
+          }
+          this.score += Math.round(this.levelState.timeLeft * 5);
+          this.audio.playLevelComplete();
+          this.state = this.levelIndex + 1 === LEVELS.length ? 'victory' : 'levelComplete';
+        } else if (this.levelState.timeLeft <= 0) {
+          this.state = 'timeout';
+        }
+      } else {
+        // Keep optics visually traced during overlays
+        this.opticsResult = this.optics.trace(this.levelState);
+      }
+    }
+
+    render() {
+      this.renderer.render(this.ctx, this);
+    }
+
+    startLoop() {
+      this.lastFrame = performance.now();
+      const tick = (now) => {
+        const rawDt = (now - this.lastFrame) / 1000;
+        this.lastFrame = now;
+        const dt = Math.min(rawDt, CONFIG.MAX_DT);
+        this.update(dt);
+        this.render();
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }
+  }
+
+  /* ------------------------------------------------------------------------
+     Bootstrap on DOM Ready
+     ------------------------------------------------------------------------ */
+  function init() {
+    const canvas = document.getElementById('gameCanvas');
+    if (!canvas) {
+      console.error('Fresco Catropic: #gameCanvas element not found.');
+      return;
+    }
+    window.frescoCatropicGame = new Game(canvas);
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();
