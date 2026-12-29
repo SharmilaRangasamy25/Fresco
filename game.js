@@ -1756,6 +1756,11 @@
       // 19. Brass catoptric mirrors & half-silvered splitters
       this.drawMirrors(ctx, levelState.mirrors, input, player, game.hintTimer > 0, time);
 
+      // 19b. Movable tilting balance beam supporting fragile crystal payload
+      if (state === 'playing') {
+        this.drawBalanceBeam(ctx, game.balanceBeam, time);
+      }
+
       // 20. Active burst particles
       this.drawParticles(ctx, particles.particles);
 
@@ -2672,6 +2677,99 @@
 
         ctx.restore();
       }
+      ctx.restore();
+    }
+
+    drawBalanceBeam(ctx, beam, time) {
+      if (!beam) return;
+      ctx.save();
+      ctx.translate(beam.x, beam.y);
+
+      // Suspension chains anchored above HUD
+      ctx.strokeStyle = 'rgba(220, 186, 118, 0.48)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(0, -48);
+      ctx.lineTo(0, 0);
+      ctx.stroke();
+
+      // Rotate timber-and-brass balance beam
+      ctx.save();
+      ctx.rotate(beam.angle);
+
+      // Subtle center sweet-spot marker
+      ctx.fillStyle = 'rgba(130, 238, 255, 0.16)';
+      ctx.fillRect(-18, -5, 36, 10);
+
+      // Beam plank body
+      const g = ctx.createLinearGradient(0, -5, 0, 5);
+      g.addColorStop(0, PALETTE.brassGleam);
+      g.addColorStop(0.35, PALETTE.woodLight);
+      g.addColorStop(1, PALETTE.woodDark);
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.roundRect(-beam.halfLen, -5, beam.halfLen * 2, 10, 4);
+      ctx.fill();
+      ctx.strokeStyle = beam.warning > 0.2 ? '#ff947a' : PALETTE.brassBright;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Brass end stops
+      ctx.fillStyle = PALETTE.brassBright;
+      ctx.fillRect(-beam.halfLen - 2, -9, 4, 14);
+      ctx.fillRect(beam.halfLen - 2, -9, 4, 14);
+
+      // Fragile crystal payload sliding along the beam
+      const cx = beam.crystalPos;
+      const cy = -14;
+      const glowColor =
+        beam.warning > 0.3
+          ? 'rgba(255, 110, 82, 0.72)'
+          : 'rgba(116, 232, 255, 0.65)';
+      const glow = ctx.createRadialGradient(cx, cy, 2, cx, cy, 18);
+      glow.addColorStop(0, glowColor);
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 18, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = beam.warning > 0.3 ? '#ffd8d0' : '#c8f8ff';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 11);
+      ctx.lineTo(cx + 8, cy);
+      ctx.lineTo(cx, cy + 9);
+      ctx.lineTo(cx - 8, cy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.restore();
+
+      // Center brass pivot hinge
+      ctx.fillStyle = PALETTE.brassBright;
+      ctx.strokeStyle = '#3a2410';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // Tiny control whisper beneath beam
+      ctx.font = '600 8.5px Cinzel, Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle =
+        beam.warning > 0.3
+          ? '#ff9d87'
+          : 'rgba(232, 212, 174, 0.78)';
+      ctx.fillText(
+        beam.warning > 0.3 ? 'BALANCE! [J / L]' : 'TILT [J / L]',
+        0,
+        18 + Math.sin(time * 3) * 0.5
+      );
+
       ctx.restore();
     }
 
@@ -3605,11 +3703,21 @@
       this.state = 'title'; // 'title' | 'playing' | 'levelComplete' | 'timeout' | 'victory'
       this.levelIndex = 0;
       this.score = 0;
+      // Lives & Crystal Balance Beam
       this.lives = 3;
       this.maxLives = 3;
       this.crystalStability = 100;
       this.lightEnergy = 0;
       this.hintTimer = 0;
+      this.balanceBeam = {
+        x: 450,
+        y: 92,
+        halfLen: 88,
+        angle: 0,
+        crystalPos: 0,   // -halfLen .. +halfLen along beam
+        crystalVel: 0,
+        warning: 0,
+      };
       this.lastEarnedStars = 0;
       this.time = 0;
       this.lastFrame = 0;
@@ -3759,6 +3867,12 @@
       };
 
       this.hintTimer = 0;
+      if (this.balanceBeam) {
+        this.balanceBeam.angle = 0;
+        this.balanceBeam.crystalPos = 0;
+        this.balanceBeam.crystalVel = 0;
+        this.balanceBeam.warning = 0;
+      }
       this.player.reset(src.spawn.x, src.spawn.y);
       this.opticsResult = this.optics.trace(this.levelState);
     }
@@ -3982,6 +4096,57 @@
       }
     }
 
+    updateBalanceBeam(dt) {
+      const b = this.balanceBeam;
+      if (!b) return;
+
+      const tiltLeft = this.input.isDown('KeyJ', 'BracketLeft');
+      const tiltRight = this.input.isDown('KeyL', 'BracketRight');
+      const tiltAxis = (tiltRight ? 1 : 0) - (tiltLeft ? 1 : 0);
+
+      // Smooth keyboard tilt control (max ±20°)
+      const tiltSpeed = deg(58);
+      if (tiltAxis !== 0) {
+        b.angle = MathUtils.clamp(b.angle + tiltAxis * tiltSpeed * dt, -deg(20), deg(20));
+      } else {
+        // Gentle self-centering damp when hands off
+        b.angle = MathUtils.lerp(b.angle, 0, Math.min(1, dt * 1.4));
+      }
+
+      // Subtle ambient dome breeze gently nudging the crystal payload
+      const breeze = Math.sin(this.time * 0.9) * 14;
+      const gravitySlide = Math.sin(b.angle) * 260;
+      b.crystalVel += (gravitySlide + breeze) * dt;
+      b.crystalVel *= Math.pow(0.28, dt); // smooth rolling damping
+      b.crystalPos += b.crystalVel * dt;
+
+      const edgeRatio = Math.abs(b.crystalPos) / b.halfLen;
+      b.warning = MathUtils.clamp((edgeRatio - 0.55) / 0.4, 0, 1);
+
+      // If crystal slips off the edge, shatter, lose 1 life, and respawn centered
+      if (Math.abs(b.crystalPos) > b.halfLen - 4) {
+        const dropX = b.x + Math.cos(b.angle) * b.crystalPos;
+        const dropY = b.y + Math.sin(b.angle) * b.crystalPos - 10;
+        this.particles.emit(dropX, dropY, 22, {
+          color: '#b8f2ff',
+          speedMin: 40,
+          speedMax: 145,
+          sizeMin: 2,
+          sizeMax: 4.5,
+          gravity: 160,
+        });
+        this.lives = Math.max(0, this.lives - 1);
+        b.crystalPos = 0;
+        b.crystalVel = 0;
+        b.angle = 0;
+        this.audio.playBrassTick(0.6);
+        if (this.lives <= 0) {
+          this.overlayEnterTime = 0;
+          this.state = 'timeout';
+        }
+      }
+    }
+
     update(dt) {
       this.time += dt;
       this.particles.update(dt, this.time);
@@ -4080,6 +4245,9 @@
           }
         }
 
+        // Update movable tilting balance beam & fragile crystal payload (J/L or [ / ])
+        this.updateBalanceBeam(dt);
+
         // Trace optics
         this.opticsResult = this.optics.trace(this.levelState);
 
@@ -4090,9 +4258,14 @@
         const blockedHits = this.opticsResult.hits.filter(
           (h) => h.type === 'shutter' || h.type === 'crate'
         ).length;
+        const balanceRatio = 1 - MathUtils.clamp(
+          Math.abs(this.balanceBeam.crystalPos) / (this.balanceBeam.halfLen - 8),
+          0,
+          1
+        );
         const targetStability = MathUtils.clamp(
-          100 - veiledCount * 16 - blockedHits * 14 + sealedCount * 8,
-          18,
+          balanceRatio * 100 - veiledCount * 8 - blockedHits * 8 + sealedCount * 4,
+          10,
           100
         );
         this.crystalStability = MathUtils.lerp(this.crystalStability, targetStability, Math.min(1, dt * 4));
