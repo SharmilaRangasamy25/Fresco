@@ -2861,60 +2861,84 @@
       const total = level.frescoes.length;
 
       // Left: Level Title
-      ctx.font = '700 13px Cinzel, Georgia, serif';
+      ctx.font = '700 12px Cinzel, Georgia, serif';
       ctx.textAlign = 'left';
       ctx.fillStyle = PALETTE.brassGleam;
-      ctx.fillText(level.name, 16, 20);
-      ctx.font = 'italic 12px "Cormorant Garamond", Georgia, serif';
-      ctx.fillStyle = PALETTE.parchmentDim;
-      ctx.fillText(level.subtitle, 16, 36);
+      ctx.fillText(`LVL ${level.id} · ${level.name.replace(/^[IVX]+\s*·\s*/, '')}`, 12, 16);
 
-      // Center: Fresco seals + Sundial timer
-      const cx = W * 0.5 - 6;
-      // Medallion progress dots
+      // Lives pips below level
+      ctx.font = '11px Georgia, serif';
+      const hearts = '♥'.repeat(game.lives) + '♡'.repeat(Math.max(0, game.maxLives - game.lives));
+      ctx.fillStyle = game.lives > 1 ? '#f26a58' : '#ff9885';
+      ctx.fillText(`LIVES ${hearts}`, 12, 34);
+
+      // Center-left: Fresco seals + Score
+      const cx = W * 0.5 - 122;
       for (let i = 0; i < total; i++) {
         const f = level.frescoes[i];
         const info = PigmentSystem.get(f.color);
-        const dx = cx - (total * 20) * 0.5 + i * 22 + 10;
+        const dx = cx - (total * 18) * 0.5 + i * 19 + 8;
         ctx.fillStyle = f.sealed ? info.hex : 'rgba(255,255,255,0.12)';
         ctx.strokeStyle = f.sealed ? '#fff0a8' : info.hex;
-        ctx.lineWidth = 1.8;
+        ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.arc(dx, 16, 6.5, 0, Math.PI * 2);
+        ctx.arc(dx, 15, 5.5, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       }
-      ctx.font = '600 9.5px Cinzel, Georgia, serif';
+      ctx.font = '700 10px Cinzel, Georgia, serif';
       ctx.textAlign = 'center';
-      ctx.fillStyle = PALETTE.parchmentDim;
-      ctx.fillText(`${sealed}/${total} FRESCOES`, cx, 36);
+      ctx.fillStyle = '#ffe58a';
+      ctx.fillText(`SCORE ✦ ${game.score}`, cx, 35);
 
-      // Daylight Sundial Gauge
-      const dialX = cx + 102;
+      // Center: Daylight Sundial Timer
+      const dialX = cx + 104;
       const ratio = MathUtils.clamp(level.timeLeft / level.timeLimit, 0, 1);
-      ctx.fillStyle = 'rgba(0,0,0,0.45)';
-      ctx.fillRect(dialX - 42, 11, 84, 8);
-      const tGrad = ctx.createLinearGradient(dialX - 42, 0, dialX + 42, 0);
+      ctx.fillStyle = 'rgba(0,0,0,0.48)';
+      ctx.fillRect(dialX - 38, 10, 76, 8);
+      const tGrad = ctx.createLinearGradient(dialX - 38, 0, dialX + 38, 0);
       tGrad.addColorStop(0, '#c84b31');
       tGrad.addColorStop(0.45, '#f0b844');
       tGrad.addColorStop(1, '#fff0a8');
       ctx.fillStyle = tGrad;
-      ctx.fillRect(dialX - 41, 12, Math.max(0, 82 * ratio), 6);
-      ctx.strokeStyle = 'rgba(224,185,106,0.6)';
+      ctx.fillRect(dialX - 37, 11, Math.max(0, 74 * ratio), 6);
+      ctx.strokeStyle = 'rgba(224,185,106,0.58)';
       ctx.lineWidth = 1;
-      ctx.strokeRect(dialX - 42, 11, 84, 8);
+      ctx.strokeRect(dialX - 38, 10, 76, 8);
 
       const mins = Math.floor(level.timeLeft / 60);
       const secs = Math.floor(level.timeLeft % 60);
       ctx.font = '600 10px Cinzel, Georgia, serif';
       ctx.fillStyle = ratio < 0.25 ? '#ff947a' : PALETTE.brassGleam;
-      ctx.fillText(`${mins}:${secs.toString().padStart(2, '0')}`, dialX, 36);
+      ctx.fillText(`TIME ${mins}:${secs.toString().padStart(2, '0')}`, dialX, 35);
 
-      // Score readout
-      ctx.font = '700 11px Cinzel, Georgia, serif';
-      ctx.textAlign = 'right';
-      ctx.fillStyle = '#ffe58a';
-      ctx.fillText(`✦ ${game.score}`, W - 228, 26);
+      // Center-right: Crystal Stability & Light Energy mini gauges
+      const gX = dialX + 102;
+      const stabPct = Math.round(game.crystalStability);
+      const engPct = Math.round(game.lightEnergy);
+
+      // Crystal Stability bar
+      ctx.fillStyle = 'rgba(0,0,0,0.48)';
+      ctx.fillRect(gX - 42, 8, 84, 7);
+      ctx.fillStyle = stabPct > 65 ? '#5be0ff' : stabPct > 40 ? '#f5b822' : '#f24c38';
+      ctx.fillRect(gX - 41, 9, Math.max(0, 82 * (stabPct / 100)), 5);
+      ctx.strokeStyle = 'rgba(130, 228, 255, 0.55)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(gX - 42, 8, 84, 7);
+      ctx.font = '600 8.5px Cinzel, Georgia, serif';
+      ctx.fillStyle = '#c2f0ff';
+      ctx.fillText(`CRYSTAL ${stabPct}%`, gX, 24);
+
+      // Light Energy bar
+      ctx.fillStyle = 'rgba(0,0,0,0.48)';
+      ctx.fillRect(gX - 42, 27, 84, 7);
+      ctx.fillStyle = '#ffe27a';
+      ctx.fillRect(gX - 41, 28, Math.max(0, 82 * (engPct / 100)), 5);
+      ctx.strokeStyle = 'rgba(255, 226, 122, 0.55)';
+      ctx.lineWidth = 0.8;
+      ctx.strokeRect(gX - 42, 27, 84, 7);
+      ctx.fillStyle = '#fff3be';
+      ctx.fillText(`LIGHT ${engPct}%`, gX, 42);
 
       // HUD clickable icon buttons (Menu, Hint, Reset, Mute)
       this.drawHUDButton(ctx, game.buttons.menu, false, game.getHover('menu'));
@@ -3551,6 +3575,10 @@
       this.state = 'title'; // 'title' | 'playing' | 'levelComplete' | 'timeout' | 'victory'
       this.levelIndex = 0;
       this.score = 0;
+      this.lives = 3;
+      this.maxLives = 3;
+      this.crystalStability = 100;
+      this.lightEnergy = 0;
       this.hintTimer = 0;
       this.lastEarnedStars = 0;
       this.time = 0;
@@ -4025,6 +4053,26 @@
         // Trace optics
         this.opticsResult = this.optics.trace(this.levelState);
 
+        // Compute dynamic Crystal Stability (0–100%) & Light Energy (0–100%)
+        const veiledCount = this.levelState.mirrors.filter((m) => m.veiled).length;
+        const sealedCount = this.levelState.frescoes.filter((f) => f.sealed).length;
+        const totalFrescoes = Math.max(1, this.levelState.frescoes.length);
+        const blockedHits = this.opticsResult.hits.filter(
+          (h) => h.type === 'shutter' || h.type === 'crate'
+        ).length;
+        const targetStability = MathUtils.clamp(
+          100 - veiledCount * 16 - blockedHits * 14 + sealedCount * 8,
+          18,
+          100
+        );
+        this.crystalStability = MathUtils.lerp(this.crystalStability, targetStability, Math.min(1, dt * 4));
+
+        const segPower = Math.min(45, this.opticsResult.segments.length * 9);
+        const glassPower = this.opticsResult.hitGlassIds.size * 15;
+        const frescoPower = (sealedCount / totalFrescoes) * 40;
+        const targetEnergy = MathUtils.clamp(segPower + glassPower + frescoPower, 10, 100);
+        this.lightEnergy = MathUtils.lerp(this.lightEnergy, targetEnergy, Math.min(1, dt * 5));
+
         // Update sensors & sliding wooden shutters
         for (let i = 0; i < this.levelState.shutters.length; i++) {
           const sh = this.levelState.shutters[i];
@@ -4111,6 +4159,7 @@
           this.overlayEnterTime = 0;
           this.state = this.levelIndex + 1 === LEVELS.length ? 'victory' : 'levelComplete';
         } else if (this.levelState.timeLeft <= 0) {
+          this.lives = Math.max(0, this.lives - 1);
           this.overlayEnterTime = 0;
           this.state = 'timeout';
         }
